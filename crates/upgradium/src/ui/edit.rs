@@ -364,27 +364,31 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
 					Some("required"),
 					palette,
 				);
-				ui.horizontal(|ui| {
-					ui.add(
-						egui::TextEdit::singleline(&mut form.install_dir)
-						. hint_text("C:\\Apps\\MyApp")
-						. desired_width(f32::INFINITY),
-					);
-					if (
-						ui
-						. add(widgets::secondary_button("Browse…", palette))
-						. clicked()
-					) {
-						let folder = (
-							rfd::FileDialog::new()
-							. set_title("Choose the installation folder")
-							. pick_folder()
-						);
-						if let Some(folder) = folder {
-							form.install_dir = folder.display().to_string();
+				ui.allocate_ui_with_layout(
+					egui::vec2(ui.available_width(), 0.0),
+					Layout::right_to_left(Align::Center),
+					|ui| {
+						if (
+							ui
+							. add(widgets::secondary_button("Browse…", palette))
+							. clicked()
+						) {
+							let folder = (
+								rfd::FileDialog::new()
+								. set_title("Choose the installation folder")
+								. pick_folder()
+							);
+							if let Some(folder) = folder {
+								form.install_dir = folder.display().to_string();
+							}
 						}
-					}
-				});
+						ui.add(
+							egui::TextEdit::singleline(&mut form.install_dir)
+							. hint_text("C:\\Apps\\MyApp")
+							. desired_width(ui.available_width()),
+						);
+					},
+				);
 				ui.label(
 					RichText::new("The zip is extracted here. Existing files are kept unless clean install is enabled.")
 					. size(10.5)
