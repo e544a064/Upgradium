@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Upgradium
+GenericName=App Updater
+Comment=Update portable apps from their GitHub releases
+Exec=upgradium %U
+Icon=upgradium
+Terminal=false
+Categories=Utility;System;
+Keywords=updates;github;portable;obtainium;
+StartupNotify=true

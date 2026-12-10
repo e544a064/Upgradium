@@ -1,0 +1,46 @@
+[package]
+name = "upgradium"
+description = "Portable desktop app updater"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+build = "build.rs"
+
+[[bin]]
+name = "upgradium"
+path = "src/main.rs"
+
+[dependencies]
+upgradium-core = { path = "../upgradium-core" }
+log.workspace = true
+serde_json.workspace = true
+image.workspace = true
+eframe = { version = "0.38", default-features = false, features = [
+	"accesskit",
+	"clipboard",
+	"default_fonts",
+	"glow",
+	"links",
+	"wayland",
+	"x11",
+] }
+notify-rust = "4.19"
+rfd = "0.18"
+
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+tray-icon = { version = "0.28", default-features = false }
+
+[target.'cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))'.dependencies]
+tray-icon = { version = "0.28", default-features = false, features = ["ksni"] }
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.56"
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
+
+[lints.rust]
+unused_parens = "allow"

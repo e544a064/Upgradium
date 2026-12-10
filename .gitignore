@@ -1,0 +1,8 @@
+/target
+/data
+/testdata
+/dist
+*.pdb
+.DS_Store
+Thumbs.db
+__pycache__/

@@ -1,0 +1,58 @@
+# Architecture
+
+```text
+crates/upgradium-core     headless update engine (library)
+crates/upgradium          GUI, tray, scheduler wiring (binary)
+assets/                   icon master + generated icons + fonts + licenses
+packaging/                Linux desktop file and macOS Info.plist
+tools/make_icons.py       deterministic icon generation
+.github/workflows/        CI and release pipeline
+```
+
+## Threads
+
+- **Main thread:** eframe/egui. `App::logic` runs even while the window is hidden and is
+  responsible for polling the tray, worker events and single-instance activation. `App::ui`
+  draws the library, settings, edit form and dialogs.
+- **Worker thread:** owns configuration snapshots, the GitHub client, the ETag/state cache and
+  the install pipeline. It accepts commands over an `mpsc` channel and emits events back.
+- **Short-lived threads:** avatar downloads and the release-preview request in the add/edit form.
+
+## Check flow
+
+1. `GET /repos/{owner}/{repo}/releases?per_page=30` with `If-None-Match`.
+2. Ignore drafts, optionally pre-releases, then apply tag include/exclude regexes.
+3. Pick the newest release by lenient semver, falling back to `published_at`.
+4. Match assets with the configured regex and score them by platform/architecture keywords.
+5. Store the chosen release + asset in `state.json` and notify once per app+version.
+6. Optionally pre-download the archive into `cache/<app-id>/<tag>/`.
+
+## Install flow
+
+1. Download (or reuse a pre-downloaded) zip, verifying the size.
+2. Validate every entry: no absolute paths, no `..`, no symlinks, size/count caps, reserved
+   `.upgradium/` path rejected.
+3. Extract into `.upgradium/staging-*`, applying root stripping and include/exclude regexes.
+4. Check running processes inside the install folder; optionally request a polite close and wait.
+5. Move replaced files into `.upgradium/backups/<timestamp>-<tag>/`, then move staged files into
+   place. Any error reverses the journal and restores the originals.
+6. Write `manifest.json`, prune old backups, update `installed_version`, optionally relaunch and
+   notify.
+
+## Single instance
+
+A lock file in the data folder is held with an OS file lock. A second launch writes a
+`show.request` marker and exits; the primary instance polls the marker from `App::logic` and
+raises its window. This avoids platform-specific IPC dependencies.
+
+## Platform integration
+
+| | Windows | Linux | macOS |
+| --- | --- | --- | --- |
+| Tray | `tray-icon` / Shell_NotifyIcon | `tray-icon` with KSNI (D-Bus) | `tray-icon` / NSStatusItem |
+| Notifications | WinRT toast with a registered AUMID | `org.freedesktop.Notifications` | NSUserNotification |
+| Autostart | `HKCU\...\CurrentVersion\Run` | `~/.config/autostart/*.desktop` | LaunchAgent plist |
+| Close request | `WM_CLOSE` to the app's windows | `SIGTERM` | `SIGTERM` |
+
+All integration code is small and lives in `upgradium-core` (autostart, process, platform) or the
+binary (tray, notify), gated by `cfg`.
