@@ -5,7 +5,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use serde::{Deserialize, Serialize};
 
 use crate::archive::{self, ExtractOptions};
-use crate::util::{is_descendant_of, load_json, now_unix, save_json};
+use crate::select::AssetKind;
+use crate::util::{is_descendant_of, load_json, normalize_basename, now_unix, save_json};
 use crate::{Error, Result};
 
 pub const META_DIR: &str = ".upgradium";
@@ -22,6 +23,8 @@ pub struct Manifest {
 	#[serde(default)]
 	pub asset: String,
 	#[serde(default)]
+	pub kind: String,
+	#[serde(default)]
 	pub installed_at: u64,
 	#[serde(default)]
 	pub files: Vec<String>,
@@ -32,6 +35,7 @@ pub struct InstallRequest<'a> {
 	pub version: &'a str,
 	pub source: &'a str,
 	pub asset_name: &'a str,
+	pub basename: Option<&'a str>,
 	pub clean_install: bool,
 	pub backup_sets: u32,
 	pub strip_root: bool,
@@ -45,6 +49,7 @@ pub struct InstallReport {
 	pub bytes: u64,
 	pub backup: Option<PathBuf>,
 	pub version: String,
+	pub launch: Option<PathBuf>,
 }
 
 struct JournalEntry {
@@ -166,6 +171,7 @@ pub fn install_zip(
 			version: request.version.to_string(),
 			source: request.source.to_string(),
 			asset: request.asset_name.to_string(),
+			kind: "zip".to_string(),
 			installed_at: stamp,
 			files: new_files.clone(),
 		};
@@ -188,6 +194,7 @@ pub fn install_zip(
 				bytes: extracted.bytes,
 				backup,
 				version: request.version.to_string(),
+				launch: None,
 			})
 		}
 		Err(error) => {
@@ -197,6 +204,194 @@ pub fn install_zip(
 			Err(error)
 		}
 	}
+}
+
+/// Install a downloaded asset. Zip archives are extracted; single `.exe`
+/// assets are copied into place (optionally renamed).
+pub fn install_asset(
+	asset_path: &Path,
+	request: &InstallRequest<'_>,
+	cancel: &AtomicBool,
+	progress: &mut dyn FnMut(usize, usize),
+) -> Result<InstallReport> {
+	match AssetKind::from_name(request.asset_name) {
+		Some(AssetKind::Zip) => install_zip(asset_path, request, cancel, progress),
+		Some(AssetKind::Exe) => install_single_file(asset_path, request, cancel, progress),
+		None => Err(Error::UnsupportedArchive(format!(
+			"`{}` is not a .zip or .exe asset",
+			request.asset_name
+		))),
+	}
+}
+
+fn install_single_file(
+	source: &Path,
+	request: &InstallRequest<'_>,
+	cancel: &AtomicBool,
+	progress: &mut dyn FnMut(usize, usize),
+) -> Result<InstallReport> {
+	let install_dir = request.install_dir;
+	fs::create_dir_all(install_dir)?;
+	if !install_dir.is_dir() {
+		return Err(Error::NotADirectory(install_dir.to_path_buf()));
+	}
+
+	let target_name = target_file_name(request.asset_name, request.basename)?;
+	let target = install_dir.join(&target_name);
+	if !is_descendant_of(&target, install_dir) {
+		return Err(Error::UnsafeEntry {
+			entry: target_name,
+		});
+	}
+
+	let meta = install_dir.join(META_DIR);
+	let backups = meta.join("backups");
+	fs::create_dir_all(&backups)?;
+
+	let stamp = now_unix();
+	let staging = meta.join(format!("staging-{stamp}-{}", std::process::id()));
+	let _ = fs::remove_dir_all(&staging);
+	fs::create_dir_all(&staging)?;
+
+	let staged = staging.join(&target_name);
+	fs::copy(source, &staged)?;
+	let bytes = fs::metadata(&staged)?.len();
+
+	let old_manifest = read_manifest(install_dir);
+	let backup_name = format!("{stamp}-{}", safe_component(request.version));
+	let backup_dir = backups.join(backup_name);
+	let mut journal: Vec<JournalEntry> = Vec::new();
+
+	let result = (|| -> Result<()> {
+		if cancel.load(Ordering::Relaxed) {
+			return Err(Error::other("cancelled"));
+		}
+
+		let old_exe_files = (
+			old_manifest
+			. as_ref()
+			. filter(|old| old.kind == "exe")
+			. map(|old| old.files.as_slice())
+			. unwrap_or(&[])
+		);
+		for stale in old_exe_files {
+			if stale == &target_name {
+				continue;
+			}
+			let stale_path = (
+				install_dir.join(stale.replace('/', std::path::MAIN_SEPARATOR_STR))
+			);
+			if !is_descendant_of(&stale_path, install_dir) || !stale_path.exists() {
+				continue;
+			}
+			let backup_path = (
+				backup_dir.join(stale.replace('/', std::path::MAIN_SEPARATOR_STR))
+			);
+			move_file(&stale_path, &backup_path)?;
+			journal.push(JournalEntry {
+				target: stale_path,
+				backup: Some(backup_path),
+			});
+		}
+
+		let backup = if target.exists() {
+			let backup_path = backup_dir.join(&target_name);
+			move_file(&target, &backup_path)?;
+			Some(backup_path)
+		} else {
+			None
+		};
+		journal.push(JournalEntry {
+			target: target.clone(),
+			backup,
+		});
+
+		move_file(&staged, &target)?;
+		progress(1, 1);
+
+		let manifest = Manifest {
+			schema: 1,
+			version: request.version.to_string(),
+			source: request.source.to_string(),
+			asset: request.asset_name.to_string(),
+			kind: "exe".to_string(),
+			installed_at: stamp,
+			files: vec![target_name.clone()],
+		};
+		save_json(&manifest_path(install_dir), &manifest)?;
+		Ok(())
+	})();
+
+	match result {
+		Ok(()) => {
+			archive::remove_dir_quietly(&staging);
+			let backup = if directory_has_files(&backup_dir) {
+				Some(backup_dir.clone())
+			} else {
+				let _ = fs::remove_dir_all(&backup_dir);
+				None
+			};
+			prune_backups(install_dir, request.backup_sets);
+			Ok(InstallReport {
+				files: 1,
+				bytes,
+				backup,
+				version: request.version.to_string(),
+				launch: Some(target),
+			})
+		}
+		Err(error) => {
+			rollback(&journal);
+			archive::remove_dir_quietly(&staging);
+			let _ = fs::remove_dir_all(&backup_dir);
+			Err(error)
+		}
+	}
+}
+
+fn target_file_name(asset_name: &str, basename: Option<&str>) -> Result<String> {
+	if asset_name.chars().any(|c| c == '/' || c == '\\') {
+		return Err(Error::UnsafeEntry {
+			entry: asset_name.to_string(),
+		});
+	}
+
+	let asset_path = Path::new(asset_name);
+	let extension = (
+		asset_path
+		. extension()
+		. and_then(|ext| ext.to_str())
+		. filter(|ext| !ext.is_empty())
+		. ok_or_else(|| Error::Install(format!("`{asset_name}` has no file extension")))?
+	);
+
+	let base = if let Some(value) = (
+		basename
+		. map(str::trim)
+		. filter(|value| !value.is_empty())
+	) {
+		let mut base = normalize_basename(value)?;
+		let suffix = format!(".{extension}");
+		if (
+			base
+			. to_ascii_lowercase()
+			. ends_with(&suffix.to_ascii_lowercase())
+		) {
+			base.truncate(base.len() - suffix.len());
+		}
+		base
+	} else {
+		asset_path
+		. file_stem()
+		. and_then(|stem| stem.to_str())
+		. unwrap_or(asset_name)
+		. to_string()
+	};
+
+	if base.is_empty() {
+		return Err(Error::Install("the executable name is empty".to_string()));
+	}
+	Ok(format!("{base}.{extension}"))
 }
 
 fn rollback(journal: &[JournalEntry]) {
@@ -347,6 +542,7 @@ mod tests {
 			version: "1.2.0",
 			source: "owner/repo",
 			asset_name: "app.zip",
+			basename: None,
 			clean_install: false,
 			backup_sets: 1,
 			strip_root: true,
@@ -383,6 +579,7 @@ mod tests {
 			version: "2.0.0",
 			source: "owner/repo",
 			asset_name: "app.zip",
+			basename: None,
 			clean_install: true,
 			backup_sets: 1,
 			strip_root: true,
@@ -401,6 +598,7 @@ mod tests {
 				version: "1.0.0".into(),
 				source: "owner/repo".into(),
 				asset: "old.zip".into(),
+				kind: "zip".into(),
 				installed_at: 0,
 				files: vec!["stale.txt".into()],
 			},
@@ -438,6 +636,7 @@ mod tests {
 			version: "9.0.0",
 			source: "owner/repo",
 			asset_name: "app.zip",
+			basename: None,
 			clean_install: false,
 			backup_sets: 1,
 			strip_root: true,
@@ -447,6 +646,185 @@ mod tests {
 		let result = install_zip(&zip_path, &request, &AtomicBool::new(false), &mut |_, _| {});
 		assert!(result.is_err());
 		assert_eq!(fs::read(install.join("app.exe")).unwrap(), b"original");
+
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	#[test]
+	fn installs_single_exe_with_constant_name() {
+		let dir = std::env::temp_dir().join(format!("upgradium-exe-{}", crate::util::new_id()));
+		let install = dir.join("app");
+		fs::create_dir_all(&install).unwrap();
+		let source = dir.join("tool-1.2.3.exe");
+		fs::write(&source, b"binary").unwrap();
+
+		let request = InstallRequest {
+			install_dir: &install,
+			version: "1.2.3",
+			source: "owner/repo",
+			asset_name: "tool-1.2.3.exe",
+			basename: Some("tool"),
+			clean_install: false,
+			backup_sets: 1,
+			strip_root: true,
+			include: &[],
+			exclude: &[],
+		};
+		let report =
+			install_asset(&source, &request, &AtomicBool::new(false), &mut |_, _| {}).unwrap();
+
+		assert_eq!(report.files, 1);
+		assert_eq!(report.launch, Some(install.join("tool.exe")));
+		assert_eq!(fs::read(install.join("tool.exe")).unwrap(), b"binary");
+		assert!(!install.join("tool-1.2.3.exe").exists());
+
+		let manifest = read_manifest(&install).unwrap();
+		assert_eq!(manifest.kind, "exe");
+		assert_eq!(manifest.files, vec!["tool.exe".to_string()]);
+
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	#[test]
+	fn exe_basename_does_not_duplicate_extension() {
+		let dir = std::env::temp_dir().join(format!("upgradium-exe-{}", crate::util::new_id()));
+		let install = dir.join("app");
+		fs::create_dir_all(&install).unwrap();
+		let source = dir.join("tool-2.0.0.exe");
+		fs::write(&source, b"binary").unwrap();
+
+		let request = InstallRequest {
+			install_dir: &install,
+			version: "2.0.0",
+			source: "owner/repo",
+			asset_name: "tool-2.0.0.exe",
+			basename: Some("tool.exe"),
+			clean_install: false,
+			backup_sets: 1,
+			strip_root: true,
+			include: &[],
+			exclude: &[],
+		};
+		install_asset(&source, &request, &AtomicBool::new(false), &mut |_, _| {}).unwrap();
+
+		assert!(install.join("tool.exe").exists());
+		assert!(!install.join("tool.exe.exe").exists());
+
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	#[test]
+	fn rejects_unsafe_exe_basename() {
+		let dir = std::env::temp_dir().join(format!("upgradium-exe-{}", crate::util::new_id()));
+		let install = dir.join("app");
+		fs::create_dir_all(&install).unwrap();
+		let source = dir.join("tool.exe");
+		fs::write(&source, b"binary").unwrap();
+
+		let request = InstallRequest {
+			install_dir: &install,
+			version: "1.0.0",
+			source: "owner/repo",
+			asset_name: "tool.exe",
+			basename: Some("../escape"),
+			clean_install: false,
+			backup_sets: 1,
+			strip_root: true,
+			include: &[],
+			exclude: &[],
+		};
+		let result = install_asset(
+			&source, &request, &AtomicBool::new(false), &mut |_, _| {}
+		);
+		assert!(result.is_err());
+		assert!(!dir.join("escape.exe").exists());
+
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	#[test]
+	fn replaces_previous_single_exe_name() {
+		let dir = std::env::temp_dir().join(format!("upgradium-exe-{}", crate::util::new_id()));
+		let install = dir.join("app");
+		fs::create_dir_all(&install).unwrap();
+
+		let first_source = dir.join("tool-1.0.0.exe");
+		fs::write(&first_source, b"old").unwrap();
+		let first = InstallRequest {
+			install_dir: &install,
+			version: "1.0.0",
+			source: "owner/repo",
+			asset_name: "tool-1.0.0.exe",
+			basename: None,
+			clean_install: false,
+			backup_sets: 1,
+			strip_root: true,
+			include: &[],
+			exclude: &[],
+		};
+		install_asset(&first_source, &first, &AtomicBool::new(false), &mut |_, _| {}).unwrap();
+		assert!(install.join("tool-1.0.0.exe").exists());
+
+		let second_source = dir.join("tool-2.0.0.exe");
+		fs::write(&second_source, b"new").unwrap();
+		let second = InstallRequest {
+			install_dir: &install,
+			version: "2.0.0",
+			source: "owner/repo",
+			asset_name: "tool-2.0.0.exe",
+			basename: Some("tool"),
+			clean_install: false,
+			backup_sets: 1,
+			strip_root: true,
+			include: &[],
+			exclude: &[],
+		};
+		install_asset(&second_source, &second, &AtomicBool::new(false), &mut |_, _| {}).unwrap();
+
+		assert!(!install.join("tool-1.0.0.exe").exists());
+		assert_eq!(fs::read(install.join("tool.exe")).unwrap(), b"new");
+
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	#[test]
+	fn exe_install_keeps_files_from_previous_zip_manifest() {
+		let dir = std::env::temp_dir().join(format!("upgradium-exe-{}", crate::util::new_id()));
+		let install = dir.join("app");
+		fs::create_dir_all(&install).unwrap();
+		fs::write(install.join("old.txt"), b"keep").unwrap();
+		save_json(
+			&manifest_path(&install),
+			&Manifest {
+				schema: 1,
+				version: "1.0.0".into(),
+				source: "owner/repo".into(),
+				asset: "old.zip".into(),
+				kind: "zip".into(),
+				installed_at: 0,
+				files: vec!["old.txt".into()],
+			},
+		)
+		. unwrap();
+
+		let source = dir.join("tool.exe");
+		fs::write(&source, b"binary").unwrap();
+		let request = InstallRequest {
+			install_dir: &install,
+			version: "2.0.0",
+			source: "owner/repo",
+			asset_name: "tool.exe",
+			basename: None,
+			clean_install: true,
+			backup_sets: 1,
+			strip_root: true,
+			include: &[],
+			exclude: &[],
+		};
+		install_asset(&source, &request, &AtomicBool::new(false), &mut |_, _| {}).unwrap();
+
+		assert!(install.join("old.txt").exists());
+		assert!(install.join("tool.exe").exists());
 
 		let _ = fs::remove_dir_all(&dir);
 	}

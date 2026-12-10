@@ -32,6 +32,7 @@ pub struct EditForm {
 	pub relaunch: bool,
 	pub predownload: Option<bool>,
 	pub installed_version: String,
+	pub install_basename: String,
 	pub include: String,
 	pub exclude: String,
 	pub color: Option<String>,
@@ -58,6 +59,7 @@ impl EditForm {
 			relaunch: false,
 			predownload: None,
 			installed_version: String::new(),
+			install_basename: String::new(),
 			include: String::new(),
 			exclude: String::new(),
 			color: None,
@@ -84,6 +86,7 @@ impl EditForm {
 			relaunch: config.relaunch,
 			predownload: config.predownload,
 			installed_version: config.installed_version.clone(),
+			install_basename: config.install_basename.clone().unwrap_or_default(),
 			include: config.include.join("\n"),
 			exclude: config.exclude.join("\n"),
 			color: config.color.clone(),
@@ -134,6 +137,11 @@ impl EditForm {
 			relaunch: self.relaunch,
 			predownload: self.predownload,
 			installed_version: self.installed_version.trim().to_string(),
+			install_basename: if self.install_basename.trim().is_empty() {
+				None
+			} else {
+				Some(self.install_basename.trim().to_string())
+			},
 			include: split(&self.include),
 			exclude: split(&self.exclude),
 			color: self.color.clone(),
@@ -390,7 +398,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
 					},
 				);
 				ui.label(
-					RichText::new("The zip is extracted here. Existing files are kept unless clean install is enabled.")
+					RichText::new("Archives are extracted here; single .exe assets are copied in. Clean install only applies to archives.")
 					. size(10.5)
 					. color(palette.muted),
 				);
@@ -407,6 +415,19 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
 					&mut form.installed_version,
 					"e.g. v1.4.2 (leave empty for unknown)",
 				);
+
+				ui.add_space(6.0);
+				widgets::field_label(
+					ui,
+					"Executable name",
+					Some("optional; only for single .exe assets, extension is preserved"),
+					palette,
+				);
+				widgets::text_field(
+					ui,
+					&mut form.install_basename,
+					"e.g. yt-dlp (leave empty to keep the asset name)",
+				);
 			});
 
 			ui.add_space(10.0);
@@ -414,13 +435,13 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
 				widgets::field_label(
 					ui,
 					"Asset pattern",
-					Some("regex on the asset file name; empty = any .zip"),
+					Some("regex on the asset file name; empty = any .zip or .exe"),
 					palette,
 				);
 				widgets::text_field(
 					ui,
 					&mut form.asset_regex,
-					r"(?i)windows.*x64.*\.zip$",
+					r"(?i)windows.*x64.*\.(zip|exe)$",
 				);
 
 				ui.add_space(4.0);

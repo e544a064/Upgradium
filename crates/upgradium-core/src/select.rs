@@ -40,6 +40,32 @@ pub struct Selection<'a> {
 	pub matched_assets: Vec<&'a Asset>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AssetKind {
+	Zip,
+	Exe,
+}
+
+impl AssetKind {
+	pub fn from_name(name: &str) -> Option<Self> {
+		let name = name.to_ascii_lowercase();
+		if name.ends_with(".zip") {
+			Some(Self::Zip)
+		} else if name.ends_with(".exe") {
+			Some(Self::Exe)
+		} else {
+			None
+		}
+	}
+
+	pub fn label(self) -> &'static str {
+		match self {
+			Self::Zip => "zip archive",
+			Self::Exe => "single executable",
+		}
+	}
+}
+
 /// Apply tag/prerelease filters and pick the newest remaining release.
 pub fn pick_release<'a>(releases: &'a [Release], app: &AppConfig) -> Result<Option<&'a Release>> {
 	let include = compile_optional(&app.tag_include)?;
@@ -199,8 +225,10 @@ pub fn asset_score(asset: &Asset, platform: Platform) -> i32 {
 		}
 	}
 
-	// Prefer zip archives in this version of Upgradium.
+	// Prefer portable archives over single-file assets.
 	if name.ends_with(".zip") {
+		score += 10;
+	} else if name.ends_with(".exe") {
 		score += 5;
 	} else if name.ends_with(".tar.gz") || name.ends_with(".tar.xz") {
 		score -= 5;
@@ -307,5 +335,28 @@ mod tests {
 		let (asset, matched) = pick_asset(&release, r"linux", Platform::Linux).unwrap();
 		assert_eq!(asset.unwrap().name, "app-linux-x86_64.zip");
 		assert_eq!(matched.len(), 1);
+	}
+
+	#[test]
+	fn default_pattern_supports_zip_and_exe() {
+		let app = AppConfig::default();
+		let mut both = release("v1.0.0", false);
+		both.assets.push(asset("app-windows-x64.exe"));
+		let (picked, _) = pick_asset(&both, app.asset_pattern(), Platform::Windows).unwrap();
+		assert_eq!(picked.unwrap().name, "app-windows-x64.zip");
+
+		let exe_only = Release {
+			assets: vec![asset("tool-1.2.3.exe")],
+			..release("v1.0.0", false)
+		};
+		let (picked, _) = pick_asset(&exe_only, app.asset_pattern(), Platform::Windows).unwrap();
+		assert_eq!(picked.unwrap().name, "tool-1.2.3.exe");
+	}
+
+	#[test]
+	fn recognizes_asset_kinds() {
+		assert_eq!(AssetKind::from_name("a.zip"), Some(AssetKind::Zip));
+		assert_eq!(AssetKind::from_name("A.EXE"), Some(AssetKind::Exe));
+		assert_eq!(AssetKind::from_name("a.msi"), None);
 	}
 }

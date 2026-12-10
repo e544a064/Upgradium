@@ -89,7 +89,7 @@ pub struct AppConfig {
 	pub owner: String,
 	pub repo: String,
 	pub install_dir: PathBuf,
-	/// Regex applied to release asset file names. Empty means "any .zip".
+	/// Regex applied to release asset file names. Empty means "any .zip or .exe".
 	pub asset_regex: String,
 	pub allow_prerelease: bool,
 	/// Regex a release tag or name must match. Empty disables the filter.
@@ -110,6 +110,8 @@ pub struct AppConfig {
 	pub predownload: Option<bool>,
 	/// Version currently installed; kept in sync after updates, editable by hand.
 	pub installed_version: String,
+	/// Optional base name for single-file assets; the asset extension is kept.
+	pub install_basename: Option<String>,
 	/// Accent colour used for the card icon fallback.
 	pub color: Option<String>,
 }
@@ -134,6 +136,7 @@ impl Default for AppConfig {
 			relaunch: false,
 			predownload: None,
 			installed_version: String::new(),
+			install_basename: None,
 			color: None,
 		}
 	}
@@ -155,7 +158,7 @@ impl AppConfig {
 	pub fn asset_pattern(&self) -> &str {
 		let pattern = self.asset_regex.trim();
 		if pattern.is_empty() {
-			r"(?i)\.zip$"
+			r"(?i)\.(zip|exe)$"
 		} else {
 			pattern
 		}
@@ -171,6 +174,14 @@ impl AppConfig {
 		}
 		if self.install_dir.as_os_str().is_empty() {
 			return Err(crate::Error::config("an installation folder is required"));
+		}
+		if let Some(basename) = (
+			self
+			. install_basename
+			. as_deref()
+			. filter(|value| !value.trim().is_empty())
+		) {
+			crate::util::normalize_basename(basename)?;
 		}
 		if !regex::Regex::new(self.asset_pattern()).is_ok() {
 			return Err(crate::Error::config("asset pattern is not a valid regex"));

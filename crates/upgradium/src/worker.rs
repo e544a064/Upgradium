@@ -464,11 +464,13 @@ impl Worker {
 	) -> Option<PathBuf> {
 		let safe_tag = sanitize(&latest.tag);
 		let safe_asset = sanitize(&latest.asset_name);
-		let destination = self
-			.paths
-			.app_cache_dir(&app.id)
-			.join(safe_tag)
-			.join(safe_asset);
+		let destination = (
+			self
+			. paths
+			. app_cache_dir(&app.id)
+			. join(safe_tag)
+			. join(safe_asset)
+		);
 
 		let _ = self.events.send(Event::DownloadProgress {
 			id: app.id.clone(),
@@ -532,39 +534,58 @@ impl Worker {
 	}
 
 	fn install_one(&mut self, app_id: &str, quiet: bool) -> Result<String, String> {
-		let app = self
-			.apps
-			.iter()
-			.find(|app| app.id == app_id)
-			.cloned()
-			.ok_or_else(|| "app no longer configured".to_string())?;
-		let latest = self
-			.state
-			.apps
-			.get(&app.id)
-			.and_then(|state| state.latest.clone())
-			.ok_or_else(|| "no release information yet; check for updates first".to_string())?;
+		let app = (
+			self
+			. apps
+			. iter()
+			. find(|app| app.id == app_id)
+			. cloned()
+			. ok_or_else(|| "app no longer configured".to_string())?
+		);
+		let latest = (
+			self
+			. state
+			. apps
+			. get(&app.id)
+			. and_then(|state| state.latest.clone())
+			. ok_or_else(|| "no release information yet; check for updates first".to_string())?
+		);
 
 		if !latest.is_newer_than(&app.installed_version) {
 			return Err("already up to date".to_string());
 		}
 
-		let _ = self
-			.events
-			.send(Event::InstallStarted { id: app.id.clone() });
-
-		let cached = self
-			.state
-			.apps
-			.get(&app.id)
-			.and_then(|state| state.downloaded.clone())
-			.filter(|downloaded| {
-				downloaded.tag == latest.tag
-					&& downloaded.path.exists()
-					&& (latest.asset_size == 0 || downloaded.size == latest.asset_size)
+		if select::AssetKind::from_name(&latest.asset_name).is_none() {
+			let message = format!(
+				"`{}` is not a .zip or .exe asset",
+				latest.asset_name,
+			);
+			let _ = self.events.send(Event::InstallFinished {
+				id: app.id.clone(),
+				version: latest.tag.clone(),
+				error: Some(message.clone()),
+				relaunched: false,
 			});
+			return Err(message);
+		}
 
-		let zip_path = match cached {
+		let _ = (
+			self.events
+			. send(Event::InstallStarted { id: app.id.clone() })
+		);
+
+		let cached = (
+			self.state.apps
+			. get(&app.id)
+			. and_then(|state| state.downloaded.clone())
+			. filter(|downloaded| {
+				downloaded.tag == latest.tag
+				&& downloaded.path.exists()
+				&& (latest.asset_size == 0 || downloaded.size == latest.asset_size)
+			})
+		);
+
+		let asset_path = match cached {
 			Some(downloaded) => downloaded.path,
 			None => match self.download_asset(&app, &latest, false) {
 				Some(path) => path,
@@ -610,6 +631,7 @@ impl Worker {
 			version: &latest.tag,
 			source: &app.source(),
 			asset_name: &latest.asset_name,
+			basename: app.install_basename.as_deref(),
 			clean_install: app.clean_install,
 			backup_sets: self.settings.backup_sets,
 			strip_root: app.strip_root,
@@ -617,8 +639,9 @@ impl Worker {
 			exclude: &app.exclude,
 		};
 
-		let result =
-			install::install_zip(&zip_path, &request, &self.cancel, &mut |_done, _total| {});
+		let result = install::install_asset(
+			&asset_path, &request, &self.cancel, &mut |_done, _total| {}
+		);
 
 		match result {
 			Ok(report) => {
@@ -646,16 +669,17 @@ impl Worker {
 					state.downloaded = None;
 				}
 
-				let _ = fs::remove_file(&zip_path);
-				if let Some(parent) = zip_path.parent() {
+				let _ = fs::remove_file(&asset_path);
+				if let Some(parent) = asset_path.parent() {
 					let _ = fs::remove_dir(parent);
 				}
 				self.save_state();
 
 				let mut relaunched = false;
 				if app.relaunch {
-					let candidate =
-						platform::launch_candidate(&app.install_dir, &app.display_name());
+					let candidate = report.launch.clone().or_else(|| {
+						platform::launch_candidate(&app.install_dir, &app.display_name())
+					});
 					if let Some(candidate) = candidate {
 						relaunched = platform::launch_detached(&candidate).is_ok();
 					}
@@ -692,17 +716,17 @@ impl Worker {
 
 	fn install_all(&mut self) {
 		self.cancel.store(false, Ordering::SeqCst);
-		let candidates: Vec<String> = self
-			.apps
-			.iter()
-			.filter(|app| {
-				self.state
-					.apps
-					.get(&app.id)
-					.is_some_and(|state| state.update_available(app))
+		let candidates: Vec<String> = (
+			self.apps
+			. iter()
+			. filter(|app| {
+				self.state.apps
+				. get(&app.id)
+				. is_some_and(|state| state.update_available(app))
 			})
-			.map(|app| app.id.clone())
-			.collect();
+			. map(|app| app.id.clone())
+			. collect()
+		);
 
 		if candidates.is_empty() {
 			let _ = self.events.send(Event::BatchFinished {
@@ -717,12 +741,13 @@ impl Worker {
 		let mut failures: Vec<(String, String)> = Vec::new();
 
 		for id in candidates {
-			let name = self
-				.apps
-				.iter()
-				.find(|app| app.id == id)
-				.map(AppConfig::display_name)
-				.unwrap_or_else(|| id.clone());
+			let name = (
+				self.apps
+				. iter()
+				. find(|app| app.id == id)
+				. map(AppConfig::display_name)
+				. unwrap_or_else(|| id.clone())
+			);
 			match self.install_one(&id, true) {
 				Ok(_) => updated += 1,
 				Err(error) => failures.push((name, error)),
@@ -740,11 +765,13 @@ impl Worker {
 					"Everything is up to date.".to_string(),
 				)
 			} else {
-				let names: Vec<&str> = failures
-					.iter()
-					.take(3)
-					.map(|(name, _)| name.as_str())
-					.collect();
+				let names: Vec<&str> = (
+					failures
+					. iter()
+					. take(3)
+					. map(|(name, _)| name.as_str())
+					. collect()
+				);
 				(
 					format!("{updated} installed, {} failed", failures.len()),
 					format!("Could not update: {}", names.join(", ")),
@@ -769,24 +796,26 @@ impl Worker {
 
 fn process_names(processes: &[process::RunningProcess]) -> String {
 	processes
-		.iter()
-		.take(3)
-		.map(|process| process.display_name().to_string())
-		.collect::<Vec<_>>()
-		.join(", ")
+	. iter()
+	. take(3)
+	. map(|process| process.display_name().to_string())
+	. collect::<Vec<_>>()
+	. join(", ")
 }
 
 fn sanitize(value: &str) -> String {
-	let mut safe: String = value
-		.chars()
-		.map(|c| {
+	let mut safe: String = (
+		value
+		. chars()
+		. map(|c| {
 			if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
 				c
 			} else {
 				'_'
 			}
 		})
-		.collect();
+		. collect()
+	);
 	safe.truncate(80);
 	if safe.is_empty() {
 		safe.push_str("asset");

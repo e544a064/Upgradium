@@ -129,6 +129,48 @@ pub fn is_descendant_of(path: &Path, parent: &Path) -> bool {
 	path.starts_with(&parent)
 }
 
+/// Validate a user-supplied executable basename. The extension is appended
+/// separately by the installer, so the value may optionally include it.
+pub fn normalize_basename(value: &str) -> Result<String> {
+	let trimmed = value.trim();
+	if trimmed.is_empty() {
+		return Err(crate::Error::config("the executable name is empty"));
+	}
+	if trimmed == "." || trimmed == ".." {
+		return Err(crate::Error::config("the executable name is invalid"));
+	}
+	if trimmed.chars().any(|c| {
+		c.is_control()
+		|| matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
+	}) {
+		return Err(crate::Error::config(
+			"the executable name contains invalid characters",
+		));
+	}
+	let trimmed = trimmed.trim_end_matches([' ', '.']);
+	if trimmed.is_empty() {
+		return Err(crate::Error::config("the executable name is invalid"));
+	}
+	let device = (
+		trimmed
+		. split('.')
+		. next()
+		. unwrap_or("")
+		. to_ascii_uppercase()
+	);
+	let reserved = (
+		matches!(device.as_str(), "CON" | "PRN" | "AUX" | "NUL") || (
+			device.len() == 4
+			&& (device.starts_with("COM") || device.starts_with("LPT"))
+			&& matches!(device.as_bytes()[3], b'1'..=b'9')
+		)
+	);
+	if reserved {
+		return Err(crate::Error::config("the executable name is reserved"));
+	}
+	Ok(trimmed.to_string())
+}
+
 pub fn format_bytes(bytes: u64) -> String {
 	const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
 	let mut value = bytes as f64;
@@ -181,5 +223,15 @@ mod tests {
 	fn byte_format() {
 		assert_eq!(format_bytes(999), "999 B");
 		assert_eq!(format_bytes(2048), "2.0 KB");
+	}
+
+	#[test]
+	fn basename_validation() {
+		assert_eq!(normalize_basename(" yt-dlp ").unwrap(), "yt-dlp");
+		assert_eq!(normalize_basename("App.exe").unwrap(), "App.exe");
+		assert!(normalize_basename("..").is_err());
+		assert!(normalize_basename("a/b").is_err());
+		assert!(normalize_basename("CON").is_err());
+		assert!(normalize_basename("COM1").is_err());
 	}
 }
