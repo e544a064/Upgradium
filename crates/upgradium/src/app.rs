@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use eframe::egui;
@@ -9,6 +10,7 @@ use upgradium_core::config::{
 use upgradium_core::github::RateLimit;
 use upgradium_core::paths::Paths;
 use upgradium_core::platform;
+use upgradium_core::self_update;
 use upgradium_core::util::{format_age, now_unix};
 
 use crate::single_instance::InstanceGuard;
@@ -32,6 +34,7 @@ pub enum RowStatus {
 	UpToDate,
 	UpdateAvailable,
 	Error,
+	RestartRequired,
 }
 
 pub struct AppRow {
@@ -122,6 +125,14 @@ pub struct Toast {
 	pub created: Instant,
 }
 
+#[derive(Debug, Clone)]
+pub struct PendingSelfUpdate {
+	pub version: String,
+	pub target: Option<PathBuf>,
+	pub staged_bundle: Option<PathBuf>,
+	pub target_bundle: Option<PathBuf>,
+}
+
 pub struct App {
 	pub paths: Paths,
 	pub settings: Settings,
@@ -150,6 +161,8 @@ pub struct App {
 	pending_show: bool,
 	pending_quit: bool,
 	data_issues: Vec<DataIssue>,
+	pub pending_self_update: Option<PendingSelfUpdate>,
+	self_update_prompt: bool,
 }
 
 pub struct AppInit {
@@ -232,6 +245,8 @@ impl App {
 			pending_show: false,
 			pending_quit: false,
 			data_issues: init.data_issues,
+			pending_self_update: None,
+			self_update_prompt: false,
 		}
 	}
 
@@ -250,7 +265,10 @@ impl App {
 	pub fn update_count(&self) -> usize {
 		self.apps
 		. iter()
-		. filter(|row| row.update_available())
+		. filter(|row| {
+			row.update_available()
+			&& !self_update::is_self_app(&row.config)
+		})
 		. count()
 	}
 
@@ -330,6 +348,93 @@ impl App {
 			},
 			false,
 		);
+	}
+
+	pub fn restart_for_self_update(&mut self) {
+		let Some(pending) = self.pending_self_update.clone() else {
+			return;
+		};
+		let result = if let (Some(staged), Some(target_bundle)) = (
+			pending.staged_bundle.as_deref(),
+			pending.target_bundle.as_deref(),
+		) {
+			#[cfg(target_os = "macos")]
+			{
+				self_update::spawn_bundle_swap(staged, target_bundle, &self.paths.data_dir)
+			}
+			#[cfg(not(target_os = "macos"))]
+			{
+				let _ = (staged, target_bundle);
+				Err(upgradium_core::Error::other(
+					"bundle swap is only supported on macOS",
+				))
+			}
+		} else if let Some(target) = &pending.target {
+			self_update::spawn_relaunch(target, std::process::id(), &self.paths.data_dir)
+		} else {
+			Err(upgradium_core::Error::other(
+				"no restart target is available for this update",
+			))
+		};
+
+		match result {
+			Ok(()) => {
+				self.self_update_prompt = false;
+				self.quitting = true;
+				self.pending_quit = true;
+				self.worker.send(Command::Shutdown);
+			}
+			Err(error) => self.toast(format!("Cannot restart: {error}"), true),
+		}
+	}
+
+	fn draw_self_update_modal(&mut self, ctx: &egui::Context) {
+		if !self.self_update_prompt {
+			return;
+		}
+		let Some(pending) = self.pending_self_update.clone() else {
+			self.self_update_prompt = false;
+			return;
+		};
+		let palette = self.palette;
+		let mut restart = false;
+		let mut later = false;
+
+		egui::Modal::new(egui::Id::unique("self_update")).show(ctx, |ui| {
+			ui.set_max_width(460.0);
+			ui.label(
+				egui::RichText::new("Restart to finish updating")
+				. font(theme::semibold(20.0)),
+			);
+			ui.add_space(4.0);
+			ui.label(format!(
+				"Upgradium {} is ready. The running version keeps working until you restart.",
+				pending.version
+			));
+			ui.add_space(10.0);
+			ui.horizontal(|ui| {
+				if (
+					ui
+					. add(ui::widgets::primary_button("Restart now", palette))
+					. clicked()
+				) {
+					restart = true;
+				}
+				if (
+					ui
+					. add(ui::widgets::secondary_button("Later", palette))
+					. clicked()
+				) {
+					later = true;
+				}
+			});
+		});
+
+		if restart {
+			self.restart_for_self_update();
+		} else if later {
+			self.self_update_prompt = false;
+		}
 	}
 
 	fn draw_recovery_modal(&mut self, ctx: &egui::Context) {
@@ -513,6 +618,12 @@ impl App {
 	}
 
 	pub fn status_line(&self) -> String {
+		if let Some(pending) = &self.pending_self_update {
+			return format!(
+				"Upgradium {} is ready · restart to apply",
+				pending.version
+			);
+		}
 		let updates = self.update_count();
 		let updated = match self.last_checked() {
 			Some(when) => format!("checked {}", format_age(now_unix().saturating_sub(when))),
@@ -541,6 +652,12 @@ impl App {
 				} => {
 					if let Some(row) = self.apps.iter_mut().find(|row| row.config.id == id) {
 						row.finish_check(latest.clone(), error.clone(), checked_at);
+						if (
+							self.pending_self_update.is_some()
+							&& self_update::is_self_app(&row.config)
+						) {
+							row.status = RowStatus::RestartRequired;
+						}
 					}
 					let state = self.state.apps.entry(id).or_default();
 					state.latest = latest;
@@ -626,6 +743,31 @@ impl App {
 						state.downloaded = None;
 					}
 				}
+				Event::SelfUpdateReady {
+					id,
+					version,
+					target,
+					staged_bundle,
+					target_bundle,
+				} => {
+					if let Some(row) = self.apps.iter_mut().find(|row| row.config.id == id) {
+						row.progress = None;
+						row.status = RowStatus::RestartRequired;
+					}
+					self.pending_self_update = Some(PendingSelfUpdate {
+						version: version.clone(),
+						target,
+						staged_bundle,
+						target_bundle,
+					});
+					self.self_update_prompt = true;
+					if self.settings.notifications {
+						crate::notify::show(
+							"Upgradium update ready",
+							&format!("Restart to apply {version}."),
+						);
+					}
+				}
 				Event::BatchFinished { updated, failed } => {
 					if failed.is_empty() {
 						if updated > 0 {
@@ -680,6 +822,7 @@ impl App {
 				TrayAction::Open => self.show_window(),
 				TrayAction::CheckNow => self.check_now(),
 				TrayAction::TogglePause => self.toggle_pause(),
+				TrayAction::Restart => self.restart_for_self_update(),
 				TrayAction::Quit => {
 					self.quitting = true;
 					self.pending_quit = true;
@@ -692,9 +835,16 @@ impl App {
 	fn update_tray(&mut self) {
 		let count = self.update_count();
 		let paused = self.paused;
+		let pending = (
+			self
+			. pending_self_update
+			. as_ref()
+			. map(|pending| pending.version.clone())
+		);
 		if let Some(tray) = &mut self.tray {
 			tray.set_updates(count);
 			tray.set_paused(paused);
+			tray.set_restart_pending(pending.as_deref());
 		}
 	}
 
@@ -812,6 +962,7 @@ impl eframe::App for App {
 
 		self.draw_remove_confirmation(&ctx);
 		self.draw_about(&ctx);
+		self.draw_self_update_modal(&ctx);
 		self.draw_recovery_modal(&ctx);
 	}
 }

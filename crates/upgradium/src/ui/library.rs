@@ -22,6 +22,7 @@ struct CardData {
 	name: String,
 	source: String,
 	owner: String,
+	is_self: bool,
 	installed: String,
 	latest_tag: String,
 	latest_name: String,
@@ -163,6 +164,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
 			ui.add_space(12.0);
 		}
 
+		if let Some(pending) = app.pending_self_update.clone() {
+			self_update_bar(app, ui, &pending.version);
+			ui.add_space(12.0);
+		}
+
 		let query = app.search.trim().to_lowercase();
 		let mut cards: Vec<CardData> = (
 			app.apps
@@ -182,6 +188,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
 				name: row.config.display_name(),
 				source: row.config.source(),
 				owner: row.config.owner.clone(),
+				is_self: upgradium_core::self_update::is_self_app(&row.config),
 				installed: row.config.installed_version.clone(),
 				latest_tag: (
 					row.latest
@@ -357,6 +364,33 @@ fn update_all_bar(app: &mut App, ui: &mut egui::Ui, count: usize) {
 	});
 }
 
+fn self_update_bar(app: &mut App, ui: &mut egui::Ui, version: &str) {
+	let palette = app.palette;
+	egui::Frame::new()
+	. fill(palette.accent.gamma_multiply(0.12))
+	. stroke(Stroke::new(1.0, palette.accent.gamma_multiply(0.4)))
+	. corner_radius(CornerRadius::same(10))
+	. inner_margin(Margin::symmetric(14, 10))
+	. show(ui, |ui| {
+		ui.horizontal(|ui| {
+			ui.label(
+				RichText::new(format!("Upgradium {version} is ready to apply"))
+				. font(theme::medium(13.5))
+				. color(palette.text),
+			);
+			ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+				if (
+					ui
+					. add(widgets::primary_button("Restart now", palette))
+					. clicked()
+				) {
+					app.restart_for_self_update();
+				}
+			});
+		});
+	});
+}
+
 fn card_ui(
 	ui: &mut egui::Ui,
 	card: &CardData,
@@ -386,7 +420,16 @@ fn card_ui(
 				if title.hovered() {
 					ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
 				}
-				ui.label(RichText::new(&card.source).size(11.5).color(palette.muted));
+				ui.horizontal(|ui| {
+					ui.label(RichText::new(&card.source).size(11.5).color(palette.muted));
+					if card.is_self {
+						ui.label(
+							RichText::new("Upgradium")
+							. size(10.0)
+							. color(palette.accent),
+						);
+					}
+				});
 			});
 			ui.with_layout(Layout::right_to_left(Align::TOP), |ui| {
 				ui.menu_button("...", |ui| {
@@ -449,7 +492,10 @@ fn card_ui(
 					card.update_available
 					&& !matches!(
 						card.status,
-						RowStatus::Downloading | RowStatus::Installing | RowStatus::Checking
+						RowStatus::Downloading
+						| RowStatus::Installing
+						| RowStatus::Checking
+						| RowStatus::RestartRequired
 					)
 					&& ui.add(widgets::primary_button("Update", palette)).clicked()
 				) {
@@ -544,6 +590,11 @@ fn status_chip(ui: &mut egui::Ui, card: &CardData, palette: Palette) {
 			"Error".to_string(),
 			palette.danger,
 			palette.danger.gamma_multiply(0.14),
+		),
+		RowStatus::RestartRequired => (
+			"Restart to apply".to_string(),
+			palette.accent,
+			palette.accent.gamma_multiply(0.16),
 		),
 		RowStatus::Idle => ("Not checked".to_string(), palette.muted, palette.surface_2),
 	};

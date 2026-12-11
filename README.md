@@ -14,6 +14,10 @@ after you approve it.
   e.g. **“3 new updates”**.
 - Optionally pre-downloads updates in the background so installing is instant.
 - Installs only when you click **Update** (or **Update all** in the updates-only view).
+- Can update itself: add the Upgradium repository like any other app (the entry is recognized by
+  its install folder and a name/owner/repo mentioning `upgradium`; AppImage users should set a
+  stable executable name such as `Upgradium`). After a self-update it offers **Restart now**, and
+  the tray keeps a **Restart to update** action until you restart.
 - Extracts release zips or copies single `.exe` / `.AppImage` assets into the folder you chose,
   keeps a backup, and rolls back if anything goes wrong.
 - Optionally renames a single-file executable to a stable name (for example `yt-dlp.exe` or
@@ -125,8 +129,8 @@ See [docs/building.md](docs/building.md) for the release pipeline and
 
 - Downloads are HTTPS-only, validated zip entries (no absolute paths, `..`, symlinks or zip
   bombs) and size-capped.
-- Upgradium never executes downloaded content. The optional relaunch feature only starts a
-  file already inside the installation folder.
+- Upgradium never executes downloaded content. Relaunching starts a file already installed in the
+  target folder, and a self-update only replaces Upgradium's own files after you confirm a restart.
 - GitHub API requests are made to `api.github.com`; avatars are fetched from GitHub and cached
   locally. Nothing else is contacted.
 - The optional GitHub token is stored in `settings.json` with a warning; use a fine-grained token
@@ -141,6 +145,9 @@ See [docs/building.md](docs/building.md) for the release pipeline and
   `.dmg`, `.deb`, `.rpm` and package-manager apps are out of scope for this version. Single-file
   assets are copied into the installation folder, not executed, so installer-style executables will
   not work.
+- Self-update needs write access to Upgradium's own installation folder; from a read-only location,
+  install the new release manually. The running version is replaced on disk immediately, but you
+  always choose when to restart, and a backup of the previous build is kept.
 - macOS builds are ad-hoc signed and not notarized.
 - Linux AppImage needs a working GL/X11/Wayland stack and, on GNOME, the AppIndicator extension
   for the tray icon.

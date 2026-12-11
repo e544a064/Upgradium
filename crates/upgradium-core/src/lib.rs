@@ -15,6 +15,7 @@ pub mod paths;
 pub mod platform;
 pub mod process;
 pub mod select;
+pub mod self_update;
 pub mod util;
 pub mod version;
 

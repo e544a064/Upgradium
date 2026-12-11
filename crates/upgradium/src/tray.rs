@@ -6,6 +6,7 @@ pub enum TrayAction {
 	Open,
 	CheckNow,
 	TogglePause,
+	Restart,
 	Quit,
 }
 
@@ -13,11 +14,13 @@ pub struct Tray {
 	tray: TrayIcon,
 	open: MenuItem,
 	updates: MenuItem,
+	restart: MenuItem,
 	check: MenuItem,
 	pause: MenuItem,
 	quit: MenuItem,
 	update_count: usize,
 	paused: bool,
+	restart_version: Option<String>,
 }
 
 impl Tray {
@@ -25,6 +28,7 @@ impl Tray {
 		let menu = Menu::new();
 		let open = MenuItem::new("Open Upgradium", true, None);
 		let updates = MenuItem::new("No updates available", false, None);
+		let restart = MenuItem::new("Restart to update", false, None);
 		let check = MenuItem::new("Check now", true, None);
 		let pause = MenuItem::new("Pause checking", true, None);
 		let quit = MenuItem::new("Quit", true, None);
@@ -36,6 +40,7 @@ impl Tray {
 			. append_items(&[
 				&open,
 				&updates,
+				&restart,
 				&separator_one,
 				&check,
 				&pause,
@@ -66,11 +71,13 @@ impl Tray {
 				tray,
 				open,
 				updates,
+				restart,
 				check,
 				pause,
 				quit,
 				update_count: usize::MAX,
 				paused: false,
+				restart_version: None,
 			}),
 			Err(error) => {
 				log::warn!("cannot create tray icon: {error}");
@@ -90,6 +97,8 @@ impl Tray {
 				actions.push(TrayAction::CheckNow);
 			} else if id == self.pause.id() {
 				actions.push(TrayAction::TogglePause);
+			} else if id == self.restart.id() {
+				actions.push(TrayAction::Restart);
 			} else if id == self.quit.id() {
 				actions.push(TrayAction::Quit);
 			}
@@ -124,6 +133,20 @@ impl Tray {
 			count => format!("Upgradium — {count} update(s) available"),
 		};
 		let _ = self.tray.set_tooltip(Some(tooltip));
+	}
+
+	pub fn set_restart_pending(&mut self, version: Option<&str>) {
+		let version = version.map(str::to_string);
+		if version == self.restart_version {
+			return;
+		}
+		self.restart_version = version;
+		let pending = self.restart_version.is_some();
+		self.restart.set_enabled(pending);
+		self.restart.set_text(match &self.restart_version {
+			Some(version) => format!("Restart to update to {version}"),
+			None => "Restart to update".to_string(),
+		});
 	}
 
 	pub fn set_paused(&mut self, paused: bool) {

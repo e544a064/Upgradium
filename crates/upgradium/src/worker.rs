@@ -1,16 +1,21 @@
 use std::fs;
 use std::path::PathBuf;
+#[cfg(target_os = "macos")]
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::Duration;
 
+#[cfg(target_os = "macos")]
+use upgradium_core::archive::{self, ExtractOptions};
 use upgradium_core::config::{self, AppConfig, AppsFile, LatestRelease, APPS_SCHEMA, StateFile};
 use upgradium_core::github::{self, RateLimit};
 use upgradium_core::install::{self, InstallRequest};
 use upgradium_core::paths::Paths;
 use upgradium_core::process;
 use upgradium_core::select;
+use upgradium_core::self_update;
 use upgradium_core::util::{format_bytes, now_unix};
 use upgradium_core::{download, platform};
 
@@ -61,6 +66,15 @@ pub enum Event {
 		version: String,
 		error: Option<String>,
 		relaunched: bool,
+	},
+	SelfUpdateReady {
+		id: String,
+		version: String,
+		/// New binary to launch (Windows/Linux).
+		target: Option<PathBuf>,
+		/// Staged and current app bundles (macOS).
+		staged_bundle: Option<PathBuf>,
+		target_bundle: Option<PathBuf>,
 	},
 	BatchFinished {
 		updated: usize,
@@ -555,9 +569,24 @@ impl Worker {
 			return Err("already up to date".to_string());
 		}
 
-		if select::AssetKind::from_name(&latest.asset_name).is_none() {
+		let Some(kind) = select::AssetKind::from_name(&latest.asset_name) else {
 			let message = format!(
-				"`{}` is not a .zip or .exe asset",
+				"`{}` is not a .zip, .exe or .AppImage asset",
+				latest.asset_name,
+			);
+			let _ = self.events.send(Event::InstallFinished {
+				id: app.id.clone(),
+				version: latest.tag.clone(),
+				error: Some(message.clone()),
+				relaunched: false,
+			});
+			return Err(message);
+		};
+
+		let is_self = self_update::is_self_app(&app);
+		if is_self && !self_update::self_asset_allowed(kind) {
+			let message = format!(
+				"`{}` cannot replace Upgradium on this platform; check the asset pattern",
 				latest.asset_name,
 			);
 			let _ = self.events.send(Event::InstallFinished {
@@ -601,6 +630,22 @@ impl Worker {
 				}
 			},
 		};
+
+		#[cfg(target_os = "macos")]
+		if is_self {
+			match self.stage_macos_self(&app, &latest, &asset_path) {
+				Ok(()) => return Ok(latest.tag),
+				Err(message) => {
+					let _ = self.events.send(Event::InstallFinished {
+						id: app.id.clone(),
+						version: latest.tag.clone(),
+						error: Some(message.clone()),
+						relaunched: false,
+					});
+					return Err(message);
+				}
+			}
+		}
 
 		let running = process::processes_using(&app.install_dir);
 		if !running.is_empty() {
@@ -676,7 +721,7 @@ impl Worker {
 				self.save_state();
 
 				let mut relaunched = false;
-				if app.relaunch {
+				if app.relaunch && !is_self {
 					let candidate = report.launch.clone().or_else(|| {
 						platform::launch_candidate(&app.install_dir, &app.display_name())
 					});
@@ -685,7 +730,7 @@ impl Worker {
 					}
 				}
 
-				if !quiet && self.settings.notifications {
+				if !quiet && self.settings.notifications && !is_self {
 					let _ = self.events.send(Event::Notify {
 						title: format!("{} updated", app.display_name()),
 						body: format!("{} is now {}.", app.display_name(), latest.tag),
@@ -698,6 +743,27 @@ impl Worker {
 					error: None,
 					relaunched,
 				});
+
+				if is_self {
+					// `report.launch` is the newly written file when the asset
+					// was renamed (for example a versioned AppImage). Fall back
+					// to the running executable for zip installs.
+					let target = (
+						report
+						. launch
+						. clone()
+						. or_else(self_update::current_launch_path)
+					);
+					if let Some(target) = target {
+						let _ = self.events.send(Event::SelfUpdateReady {
+							id: app.id.clone(),
+							version: latest.tag.clone(),
+							target: Some(target),
+							staged_bundle: None,
+							target_bundle: None,
+						});
+					}
+				}
 				Ok(latest.tag)
 			}
 			Err(error) => {
@@ -714,15 +780,93 @@ impl Worker {
 		}
 	}
 
+	#[cfg(target_os = "macos")]
+	fn stage_macos_self(
+		&mut self,
+		app: &AppConfig,
+		latest: &LatestRelease,
+		asset_path: &Path,
+	) -> std::result::Result<(), String> {
+		let staging = (
+			self
+			. paths
+			. cache_dir()
+			. join("self-update")
+			. join(sanitize(&latest.tag))
+		);
+		let _ = fs::remove_dir_all(&staging);
+		fs::create_dir_all(&staging).map_err(|error| error.to_string())?;
+
+		archive::extract_zip(
+			asset_path,
+			&staging,
+			&ExtractOptions {
+				strip_root: false,
+				include: Vec::new(),
+				exclude: Vec::new(),
+			},
+			&self.cancel,
+		)
+		. map_err(|error| error.to_string())?;
+
+		let bundle = (
+			fs::read_dir(&staging)
+			. map_err(|error| error.to_string())?
+			. flatten()
+			. map(|entry| entry.path())
+			. find(|path| {
+				path.is_dir() && (
+					path
+					. extension()
+					. is_some_and(|extension| extension.eq_ignore_ascii_case("app"))
+				)
+			})
+		)
+		. ok_or_else(|| "the update archive does not contain an .app bundle".to_string())?;
+
+		if !bundle.join("Contents/MacOS/upgradium").exists() {
+			return Err("the update bundle is missing its executable".to_string());
+		}
+		let target_bundle = (
+			self_update::current_bundle()
+			. ok_or_else(|| "cannot locate the running Upgradium.app".to_string())?
+		);
+
+		let _ = fs::remove_file(asset_path);
+		if let Some(parent) = asset_path.parent() {
+			let _ = fs::remove_dir(parent);
+		}
+		if let Some(state) = self.state.apps.get_mut(&app.id) {
+			state.notified_tag = Some(latest.tag.clone());
+			state.downloaded = None;
+		}
+		self.save_state();
+
+		log::info!(
+			"staged Upgradium {} for a bundle swap at {}",
+			latest.tag,
+			target_bundle.display()
+		);
+		let _ = self.events.send(Event::SelfUpdateReady {
+			id: app.id.clone(),
+			version: latest.tag.clone(),
+			target: None,
+			staged_bundle: Some(bundle),
+			target_bundle: Some(target_bundle),
+		});
+		Ok(())
+	}
+
 	fn install_all(&mut self) {
 		self.cancel.store(false, Ordering::SeqCst);
 		let candidates: Vec<String> = (
 			self.apps
 			. iter()
 			. filter(|app| {
-				self.state.apps
-				. get(&app.id)
-				. is_some_and(|state| state.update_available(app))
+				!self_update::is_self_app(app) && (
+					self.state.apps
+					. get(&app.id)
+					. is_some_and(|state| state.update_available(app))
 			})
 			. map(|app| app.id.clone())
 			. collect()

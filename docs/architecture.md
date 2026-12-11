@@ -41,6 +41,26 @@ tools/make_icons.py       deterministic icon generation
 5. Write `manifest.json`, prune old backups, update `installed_version`, optionally relaunch and
    notify.
 
+## Self-update
+
+An app is treated as Upgradium itself when its install folder is the one Upgradium runs from and
+its name, owner, repository or id mentions `upgradium`: the executable's parent on Windows/Linux
+(or the `$APPIMAGE` parent), or the folder holding the running `.app` bundle on macOS. Requiring
+both the folder and the identity keeps another app in a shared folder from being mistaken for
+self.
+
+1. Download and stage the same platform artifact used for a normal install.
+2. Windows/Linux: replace the executable or AppImage in place (the previous file is backed up),
+   then offer **Restart now**. `--relaunch-after <pid>` waits for the old process to exit before
+   the new instance takes the single-instance lock. For AppImages, set a stable executable name
+   so autostart and shortcuts keep pointing at the replaced file.
+3. macOS: extract the staged `.app`, then a small `/bin/sh` helper waits for Upgradium to exit,
+   moves the old bundle into `.upgradium/backups`, moves the new bundle into place and opens it.
+   If the swap fails, the helper restores the old bundle.
+4. On the next start the stored self app version is reconciled with the running binary version.
+5. Self updates are excluded from **Update all** and from tray update counts; they always require
+   an explicit restart.
+
 ## Single instance
 
 A lock file in the data folder is held with an OS file lock. A second launch writes a

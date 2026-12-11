@@ -57,6 +57,11 @@ fn main() {
 		std::process::exit(code);
 	}
 
+	if let Some(pid) = args.relaunch_after {
+		log::info!("waiting for the previous Upgradium process ({pid}) to exit");
+		upgradium_core::self_update::wait_for_pid_exit(pid, std::time::Duration::from_secs(30));
+	}
+
 	let instance = match single_instance::acquire(&paths) {
 		Ok(Instance::Primary(guard)) => Some(guard),
 		Ok(Instance::Secondary) => {
@@ -79,7 +84,17 @@ fn main() {
 			data_issues.len()
 		);
 	}
-	let apps = apps_loaded.value;
+	let mut apps = apps_loaded.value;
+	if (
+		data_issues.is_empty()
+		&& upgradium_core::self_update::reconcile_self_version(
+			&mut apps,
+			env!("CARGO_PKG_VERSION"),
+		)
+		&& let Err(error) = config::save_apps(&paths, &apps)
+	) {
+		log::warn!("cannot persist self-update version: {error}");
+	}
 
 	if data_issues.is_empty() {
 		if settings.start_at_login {
@@ -165,6 +180,7 @@ struct Args {
 	check: bool,
 	version: bool,
 	help: bool,
+	relaunch_after: Option<u32>,
 }
 
 fn parse_args() -> Args {
@@ -174,6 +190,7 @@ fn parse_args() -> Args {
 		check: false,
 		version: false,
 		help: false,
+		relaunch_after: None,
 	};
 	let mut iter = std::env::args().skip(1);
 	while let Some(arg) = iter.next() {
@@ -187,6 +204,14 @@ fn parse_args() -> Args {
 			}
 			other if other.starts_with("--data-dir=") => {
 				args.data_dir = other.split_once('=').map(|(_, value)| PathBuf::from(value));
+			}
+			"--relaunch-after" => {
+				args.relaunch_after = iter.next().and_then(|value| value.parse().ok());
+			}
+			other if other.starts_with("--relaunch-after=") => {
+				args.relaunch_after = other
+					. split_once('=')
+					. and_then(|(_, value)| value.parse().ok());
 			}
 			_ => {}
 		}
