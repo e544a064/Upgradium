@@ -6,8 +6,9 @@
 cargo build
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
-cargo fmt --all -- --check
 ```
+
+Formatting is maintained manually; this project does not use rustfmt, so `cargo fmt` is not part of the build or CI.
 
 The debug build writes its data to `<target>/debug/data` unless you pass
 `--data-dir <path>`. A headless check is available for automation:
