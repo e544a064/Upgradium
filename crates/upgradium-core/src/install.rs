@@ -11,6 +11,7 @@ use crate::{Error, Result};
 
 pub const META_DIR: &str = ".upgradium";
 const MANIFEST_NAME: &str = "manifest.json";
+pub const MANIFEST_SCHEMA: u32 = 1;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct Manifest {
@@ -61,10 +62,17 @@ pub fn manifest_path(install_dir: &Path) -> PathBuf {
 	install_dir.join(META_DIR).join(MANIFEST_NAME)
 }
 
-pub fn read_manifest(install_dir: &Path) -> Option<Manifest> {
-	load_json::<Manifest>(&manifest_path(install_dir))
-	. ok()
-	. flatten()
+pub fn read_manifest(install_dir: &Path) -> Result<Option<Manifest>> {
+	let Some(manifest) = load_json::<Manifest>(&manifest_path(install_dir))? else {
+		return Ok(None);
+	};
+	if manifest.schema > MANIFEST_SCHEMA {
+		return Err(Error::Install(format!(
+			"the installation manifest was written by a newer Upgradium (schema {})",
+			manifest.schema
+		)));
+	}
+	Ok(Some(manifest))
 }
 
 /// Extract the archive into a staging folder, move replaced files into a
@@ -100,7 +108,7 @@ pub fn install_zip(
 		cancel,
 	)?;
 
-	let old_manifest = read_manifest(install_dir);
+	let old_manifest = read_manifest(install_dir)?;
 	let backup_name = format!("{stamp}-{}", safe_component(request.version));
 	let backup_dir = backups.join(backup_name);
 
@@ -167,7 +175,7 @@ pub fn install_zip(
 		}
 
 		let manifest = Manifest {
-			schema: 1,
+			schema: MANIFEST_SCHEMA,
 			version: request.version.to_string(),
 			source: request.source.to_string(),
 			asset: request.asset_name.to_string(),
@@ -257,7 +265,7 @@ fn install_single_file(
 	fs::copy(source, &staged)?;
 	let bytes = fs::metadata(&staged)?.len();
 
-	let old_manifest = read_manifest(install_dir);
+	let old_manifest = read_manifest(install_dir)?;
 	let backup_name = format!("{stamp}-{}", safe_component(request.version));
 	let backup_dir = backups.join(backup_name);
 	let mut journal: Vec<JournalEntry> = Vec::new();
@@ -310,7 +318,7 @@ fn install_single_file(
 		progress(1, 1);
 
 		let manifest = Manifest {
-			schema: 1,
+			schema: MANIFEST_SCHEMA,
 			version: request.version.to_string(),
 			source: request.source.to_string(),
 			asset: request.asset_name.to_string(),
@@ -557,7 +565,7 @@ mod tests {
 		assert_eq!(fs::read(install.join("keep.txt")).unwrap(), b"keep me");
 		assert!(report.backup.is_some());
 
-		let manifest = read_manifest(&install).unwrap();
+		let manifest = read_manifest(&install).unwrap().unwrap();
 		assert_eq!(manifest.version, "1.2.0");
 		assert_eq!(manifest.files.len(), 2);
 
@@ -594,7 +602,7 @@ mod tests {
 		save_json(
 			&manifest_path(&install),
 			&Manifest {
-				schema: 1,
+				schema: MANIFEST_SCHEMA,
 				version: "1.0.0".into(),
 				source: "owner/repo".into(),
 				asset: "old.zip".into(),
@@ -678,7 +686,7 @@ mod tests {
 		assert_eq!(fs::read(install.join("tool.exe")).unwrap(), b"binary");
 		assert!(!install.join("tool-1.2.3.exe").exists());
 
-		let manifest = read_manifest(&install).unwrap();
+		let manifest = read_manifest(&install).unwrap().unwrap();
 		assert_eq!(manifest.kind, "exe");
 		assert_eq!(manifest.files, vec!["tool.exe".to_string()]);
 
@@ -796,7 +804,7 @@ mod tests {
 		save_json(
 			&manifest_path(&install),
 			&Manifest {
-				schema: 1,
+				schema: MANIFEST_SCHEMA,
 				version: "1.0.0".into(),
 				source: "owner/repo".into(),
 				asset: "old.zip".into(),

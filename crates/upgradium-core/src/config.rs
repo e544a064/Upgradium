@@ -1,13 +1,17 @@
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::paths::Paths;
-use crate::util::{load_json, save_json};
+use crate::util::{now_unix, save_json};
 use crate::{Result, version};
 
-pub const SCHEMA: u32 = 1;
+pub const SETTINGS_SCHEMA: u32 = 1;
+pub const APPS_SCHEMA: u32 = 1;
+pub const STATE_SCHEMA: u32 = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
@@ -42,7 +46,7 @@ pub struct Settings {
 impl Default for Settings {
 	fn default() -> Self {
 		Self {
-			schema: SCHEMA,
+			schema: SETTINGS_SCHEMA,
 			interval_minutes: 360,
 			check_on_start: true,
 			start_at_login: false,
@@ -217,7 +221,7 @@ pub struct AppsFile {
 impl Default for AppsFile {
 	fn default() -> Self {
 		Self {
-			schema: SCHEMA,
+			schema: APPS_SCHEMA,
 			apps: Vec::new(),
 		}
 	}
@@ -281,7 +285,7 @@ pub struct StateFile {
 impl Default for StateFile {
 	fn default() -> Self {
 		Self {
-			schema: SCHEMA,
+			schema: STATE_SCHEMA,
 			apps: BTreeMap::new(),
 		}
 	}
@@ -302,26 +306,394 @@ impl StateFile {
 	}
 }
 
-pub fn load_settings(paths: &Paths) -> Result<Settings> {
-	Ok(load_json::<Settings>(&paths.settings_file())?.unwrap_or_default())
+#[derive(Debug, Clone)]
+pub struct DataIssue {
+	pub file: String,
+	pub detail: String,
+}
+
+impl DataIssue {
+	fn newer(file: &str, found: u32, expected: u32) -> Self {
+		Self {
+			file: file.to_string(),
+			detail: format!(
+				"written by a newer Upgradium (schema {found}; this version supports {expected})"
+			),
+		}
+	}
+
+	fn corrupt(file: &str, detail: impl Into<String>) -> Self {
+		Self {
+			file: file.to_string(),
+			detail: detail.into(),
+		}
+	}
+}
+
+#[derive(Debug, Clone)]
+pub struct Loaded<T> {
+	pub value: T,
+	pub issues: Vec<DataIssue>,
+}
+
+fn read_value(path: &Path) -> std::result::Result<Option<Value>, String> {
+	match fs::read(path) {
+		Ok(bytes) => (
+			serde_json::from_slice(&bytes)
+			. map(Some)
+			. map_err(|error| error.to_string())
+		),
+		Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+		Err(error) => Err(error.to_string()),
+	}
+}
+
+fn schema_of(value: &Value) -> u32 {
+	value
+	. get("schema")
+	. and_then(Value::as_u64)
+	. map(|value| value as u32)
+	. unwrap_or(1)
+	. max(1)
+}
+
+fn backup_dir(paths: &Paths, label: &str) -> Result<PathBuf> {
+	let dir = (
+		paths
+		. data_dir
+		. join("backups")
+		. join(format!("{label}-{}-{}", now_unix(), std::process::id()))
+	);
+	fs::create_dir_all(&dir)?;
+	Ok(dir)
+}
+
+fn backup_file(paths: &Paths, path: &Path, label: &str) -> Result<PathBuf> {
+	let dir = backup_dir(paths, label)?;
+	let name = (
+		path
+		. file_name()
+		. ok_or_else(|| crate::Error::other("invalid data file name"))?
+	);
+	fs::copy(path, dir.join(name))?;
+	Ok(dir)
+}
+
+/// Copy settings, apps and state aside before overwriting them.
+pub fn backup_data_files(paths: &Paths) -> Result<PathBuf> {
+	let dir = backup_dir(paths, "recovery")?;
+	for name in ["settings.json", "apps.json", "state.json"] {
+		let path = paths.data_dir.join(name);
+		if path.exists() {
+			fs::copy(&path, dir.join(name))?;
+		}
+	}
+	Ok(dir)
+}
+
+fn migrate_settings(mut value: Value, from: u32) -> Value {
+	let _ = from;
+	value["schema"] = Value::from(SETTINGS_SCHEMA);
+	value
+}
+
+fn migrate_apps(mut value: Value, from: u32) -> Value {
+	let _ = from;
+	value["schema"] = Value::from(APPS_SCHEMA);
+	value
+}
+
+fn best_effort_apps(value: &Value) -> AppsFile {
+	let mut apps = Vec::new();
+	if let Some(items) = value.get("apps").and_then(Value::as_array) {
+		for item in items {
+			if let Ok(app) = serde_json::from_value::<AppConfig>(item.clone()) {
+				apps.push(app);
+			}
+		}
+	}
+	AppsFile {
+		schema: APPS_SCHEMA,
+		apps,
+	}
+}
+
+pub fn load_settings_recovering(paths: &Paths) -> Loaded<Settings> {
+	let path = paths.settings_file();
+	let mut issues = Vec::new();
+	let value = match read_value(&path) {
+		Ok(Some(value)) => value,
+		Ok(None) => {
+			return Loaded {
+				value: Settings::default(),
+				issues,
+			};
+		}
+		Err(error) => {
+			issues.push(DataIssue::corrupt("settings.json", error));
+			return Loaded {
+				value: Settings::default(),
+				issues,
+			};
+		}
+	};
+
+	let schema = schema_of(&value);
+	if schema > SETTINGS_SCHEMA {
+		issues.push(DataIssue::newer(
+			"settings.json",
+			schema,
+			SETTINGS_SCHEMA,
+		));
+		let value = serde_json::from_value::<Settings>(value).unwrap_or_default();
+		return Loaded { value, issues };
+	}
+	if schema < SETTINGS_SCHEMA {
+		if let Err(error) = backup_file(paths, &path, "pre-migration-settings") {
+			issues.push(DataIssue::corrupt(
+				"settings.json",
+				format!("could not back up before migration: {error}"),
+			));
+			return Loaded {
+				value: Settings::default(),
+				issues,
+			};
+		}
+		let value = migrate_settings(value, schema);
+		match serde_json::from_value::<Settings>(value) {
+			Ok(mut settings) => {
+				settings.schema = SETTINGS_SCHEMA;
+				let _ = save_settings(paths, &settings);
+				return Loaded {
+					value: settings,
+					issues,
+				};
+			}
+			Err(error) => {
+				issues.push(DataIssue::corrupt("settings.json", error.to_string()));
+				return Loaded {
+					value: Settings::default(),
+					issues,
+				};
+			}
+		}
+	}
+
+	match serde_json::from_value::<Settings>(value) {
+		Ok(settings) => Loaded {
+			value: settings,
+			issues,
+		},
+		Err(error) => {
+			issues.push(DataIssue::corrupt("settings.json", error.to_string()));
+			Loaded {
+				value: Settings::default(),
+				issues,
+			}
+		}
+	}
+}
+
+pub fn load_apps_recovering(paths: &Paths) -> Loaded<AppsFile> {
+	let path = paths.apps_file();
+	let mut issues = Vec::new();
+	let value = match read_value(&path) {
+		Ok(Some(value)) => value,
+		Ok(None) => {
+			return Loaded {
+				value: AppsFile::default(),
+				issues,
+			};
+		}
+		Err(error) => {
+			issues.push(DataIssue::corrupt("apps.json", error));
+			return Loaded {
+				value: AppsFile::default(),
+				issues,
+			};
+		}
+	};
+
+	let schema = schema_of(&value);
+	if schema > APPS_SCHEMA {
+		issues.push(DataIssue::newer("apps.json", schema, APPS_SCHEMA));
+		return Loaded {
+			value: best_effort_apps(&value),
+			issues,
+		};
+	}
+	if schema < APPS_SCHEMA {
+		if let Err(error) = backup_file(paths, &path, "pre-migration-apps") {
+			issues.push(DataIssue::corrupt(
+				"apps.json",
+				format!("could not back up before migration: {error}"),
+			));
+			return Loaded {
+				value: AppsFile::default(),
+				issues,
+			};
+		}
+		let value = migrate_apps(value, schema);
+		match serde_json::from_value::<AppsFile>(value) {
+			Ok(mut apps) => {
+				apps.schema = APPS_SCHEMA;
+				let _ = save_apps(paths, &apps);
+				return Loaded {
+					value: apps,
+					issues,
+				};
+			}
+			Err(error) => {
+				issues.push(DataIssue::corrupt("apps.json", error.to_string()));
+				return Loaded {
+					value: AppsFile::default(),
+					issues,
+				};
+			}
+		}
+	}
+
+	match serde_json::from_value::<AppsFile>(value.clone()) {
+		Ok(apps) => Loaded {
+			value: apps,
+			issues,
+		},
+		Err(error) => {
+			issues.push(DataIssue::corrupt("apps.json", error.to_string()));
+			Loaded {
+				value: best_effort_apps(&value),
+				issues,
+			}
+		}
+	}
+}
+
+/// State is only a cache: on any schema or parse problem it is discarded.
+pub fn load_state_recovering(paths: &Paths) -> StateFile {
+	let path = paths.state_file();
+	let Ok(Some(value)) = read_value(&path) else {
+		return StateFile::default();
+	};
+	if schema_of(&value) > STATE_SCHEMA {
+		log::warn!("state.json was written by a newer Upgradium; discarding cached state");
+		return StateFile::default();
+	}
+	let mut state = serde_json::from_value::<StateFile>(value).unwrap_or_default();
+	state.schema = STATE_SCHEMA;
+	state
 }
 
 pub fn save_settings(paths: &Paths, settings: &Settings) -> Result<()> {
-	save_json(&paths.settings_file(), settings)
-}
-
-pub fn load_apps(paths: &Paths) -> Result<AppsFile> {
-	Ok(load_json::<AppsFile>(&paths.apps_file())?.unwrap_or_default())
+	let mut settings = settings.clone();
+	settings.schema = SETTINGS_SCHEMA;
+	save_json(&paths.settings_file(), &settings)
 }
 
 pub fn save_apps(paths: &Paths, apps: &AppsFile) -> Result<()> {
-	save_json(&paths.apps_file(), apps)
-}
-
-pub fn load_state(paths: &Paths) -> Result<StateFile> {
-	Ok(load_json::<StateFile>(&paths.state_file())?.unwrap_or_default())
+	let mut apps = apps.clone();
+	apps.schema = APPS_SCHEMA;
+	save_json(&paths.apps_file(), &apps)
 }
 
 pub fn save_state(paths: &Paths, state: &StateFile) -> Result<()> {
-	save_json(&paths.state_file(), state)
+	let mut state = state.clone();
+	state.schema = STATE_SCHEMA;
+	save_json(&paths.state_file(), &state)
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	fn temp_paths(label: &str) -> Paths {
+		let dir = std::env::temp_dir().join(format!(
+			"upgradium-config-{label}-{}",
+			crate::util::new_id()
+		));
+		fs::create_dir_all(&dir).unwrap();
+		Paths {
+			data_dir: dir,
+			portable: true,
+		}
+	}
+
+	#[test]
+	fn additive_app_fields_use_defaults() {
+		let paths = temp_paths("additive");
+		fs::write(
+			paths.apps_file(),
+			r#"{"schema":1,"apps":[{"id":"x","name":"X","owner":"o","repo":"r","install_dir":"C:/Apps/X","installed_version":""}]}"#,
+		)
+		. unwrap();
+		let loaded = load_apps_recovering(&paths);
+		assert!(loaded.issues.is_empty());
+		assert_eq!(loaded.value.apps.len(), 1);
+		assert!(loaded.value.apps[0].install_basename.is_none());
+		let _ = fs::remove_dir_all(paths.data_dir);
+	}
+
+	#[test]
+	fn newer_schema_is_reported() {
+		let paths = temp_paths("newer");
+		fs::write(
+			paths.settings_file(),
+			r#"{"schema":99,"interval_minutes":42}"#,
+		)
+		. unwrap();
+		let loaded = load_settings_recovering(&paths);
+		assert_eq!(loaded.issues.len(), 1);
+		assert!(loaded.issues[0].detail.contains("newer"));
+		assert_eq!(loaded.value.interval_minutes, 42);
+		let _ = fs::remove_dir_all(paths.data_dir);
+	}
+
+	#[test]
+	fn corrupt_settings_are_reported() {
+		let paths = temp_paths("corrupt");
+		fs::write(paths.settings_file(), "{ not json").unwrap();
+		let loaded = load_settings_recovering(&paths);
+		assert_eq!(loaded.issues.len(), 1);
+		assert_eq!(loaded.value.interval_minutes, 360);
+		let _ = fs::remove_dir_all(paths.data_dir);
+	}
+
+	#[test]
+	fn best_effort_keeps_valid_apps() {
+		let paths = temp_paths("salvage");
+		fs::write(
+			paths.apps_file(),
+			r#"{"schema":99,"apps":[{"id":"good","name":"G","owner":"o","repo":"r","install_dir":"C:/G"},42]}"#,
+		)
+		. unwrap();
+		let loaded = load_apps_recovering(&paths);
+		assert_eq!(loaded.issues.len(), 1);
+		assert_eq!(loaded.value.apps.len(), 1);
+		assert_eq!(loaded.value.apps[0].id, "good");
+		let _ = fs::remove_dir_all(paths.data_dir);
+	}
+
+	#[test]
+	fn saves_use_current_schema() {
+		let paths = temp_paths("schema-save");
+		let settings = Settings {
+			schema: 99,
+			..Settings::default()
+		};
+		save_settings(&paths, &settings).unwrap();
+		let raw = fs::read_to_string(paths.settings_file()).unwrap();
+		let value: Value = serde_json::from_str(&raw).unwrap();
+		assert_eq!(schema_of(&value), SETTINGS_SCHEMA);
+		let _ = fs::remove_dir_all(paths.data_dir);
+	}
+
+	#[test]
+	fn backup_copies_data_files() {
+		let paths = temp_paths("backup");
+		fs::write(paths.settings_file(), "{}").unwrap();
+		fs::write(paths.apps_file(), "{}").unwrap();
+		let dir = backup_data_files(&paths).unwrap();
+		assert!(dir.join("settings.json").exists());
+		assert!(dir.join("apps.json").exists());
+		let _ = fs::remove_dir_all(paths.data_dir);
+	}
 }

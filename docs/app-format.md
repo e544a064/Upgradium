@@ -81,6 +81,19 @@ how many `.upgradium/backups/` folders are kept per app.
 `state.json` is a cache and can be deleted safely. It contains per-app ETags, the last seen
 release, the last check time, the last error and a record of any pre-downloaded archive.
 
+## Schema versions and recovery
+
+All three files and every install manifest contain a `schema` number. Upgradium migrates older
+schemas automatically and backs up the previous files under `data/backups/` before doing so.
+Missing fields are filled with defaults, so newer versions can read older files without changes.
+
+If a file was written by a newer schema or is corrupted, the GUI asks whether to keep the
+readable data (“Best effort”, which immediately rewrites the current format) or start from
+scratch. In `--check` mode the best-effort path is used automatically after printing a warning.
+
+Downgrades are not supported; unknown fields from a newer version are dropped when an older
+binary saves the files.
+
 ## Installation metadata
 
 Each managed folder contains a `.upgradium/` directory:

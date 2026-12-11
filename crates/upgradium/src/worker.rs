@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::Duration;
 
-use upgradium_core::config::{self, AppConfig, AppsFile, LatestRelease, SCHEMA, StateFile};
+use upgradium_core::config::{self, AppConfig, AppsFile, LatestRelease, APPS_SCHEMA, StateFile};
 use upgradium_core::github::{self, RateLimit};
 use upgradium_core::install::{self, InstallRequest};
 use upgradium_core::paths::Paths;
@@ -657,7 +657,7 @@ impl Worker {
 					configured.installed_version = latest.tag.clone();
 				}
 				let apps_file = AppsFile {
-					schema: SCHEMA,
+					schema: APPS_SCHEMA,
 					apps: self.apps.clone(),
 				};
 				if let Err(error) = config::save_apps(&self.paths, &apps_file) {

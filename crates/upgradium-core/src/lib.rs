@@ -18,7 +18,10 @@ pub mod select;
 pub mod util;
 pub mod version;
 
-pub use config::{AppConfig, AppsFile, Settings, StateFile, Theme};
+pub use config::{
+	APPS_SCHEMA, AppConfig, AppsFile, DataIssue, Loaded, SETTINGS_SCHEMA, STATE_SCHEMA, Settings,
+	StateFile, Theme,
+};
 pub use error::{Error, Result};
 pub use github::{Asset, Client as GithubClient, Release};
 pub use select::{AssetKind, Selection};

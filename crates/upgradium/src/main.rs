@@ -13,7 +13,7 @@ use std::path::PathBuf;
 
 use eframe::egui;
 use upgradium_core::autostart;
-use upgradium_core::config::{load_apps, load_settings, load_state};
+use upgradium_core::config;
 use upgradium_core::paths::Paths;
 
 use crate::app::{App, AppInit};
@@ -36,9 +36,10 @@ fn main() {
 		eprintln!("Cannot create data folder {}: {error}", paths.display());
 		return;
 	}
-	let settings = load_settings(&paths).unwrap_or_default().normalized();
+	let settings_loaded = config::load_settings_recovering(&paths);
+	let settings = settings_loaded.value.normalized();
 	if !paths.settings_file().exists() {
-		let result = upgradium_core::config::save_settings(&paths, &settings);
+		let result = config::save_settings(&paths, &settings);
 		if let Err(error) = result {
 			eprintln!("Cannot write default settings: {error}");
 		}
@@ -68,35 +69,40 @@ fn main() {
 		}
 	};
 
-	let apps = match load_apps(&paths) {
-		Ok(apps) => apps,
-		Err(error) => {
-			log::error!("cannot read apps: {error}");
-			eprintln!("Cannot read apps.json: {error}");
-			return;
-		}
-	};
-	let state = match load_state(&paths) {
-		Ok(state) => state,
-		Err(error) => {
-			log::warn!("cannot read state: {error}");
-			Default::default()
-		}
-	};
+	let apps_loaded = config::load_apps_recovering(&paths);
+	let state = config::load_state_recovering(&paths);
+	let mut data_issues = settings_loaded.issues;
+	data_issues.extend(apps_loaded.issues);
+	if !data_issues.is_empty() {
+		log::warn!(
+			"{} data file(s) need recovery before normal use",
+			data_issues.len()
+		);
+	}
+	let apps = apps_loaded.value;
 
-	if settings.start_at_login {
-		if let Err(error) = autostart::set_autostart(true, settings.start_hidden) {
-			log::warn!("cannot refresh autostart entry: {error}");
+	if data_issues.is_empty() {
+		if settings.start_at_login {
+			if let Err(error) = autostart::set_autostart(true, settings.start_hidden) {
+				log::warn!("cannot refresh autostart entry: {error}");
+			}
+		} else if let Err(error) = autostart::set_autostart(false, settings.start_hidden) {
+			log::warn!("cannot remove autostart entry: {error}");
 		}
-	} else if let Err(error) = autostart::set_autostart(false, settings.start_hidden) {
-		log::warn!("cannot remove autostart entry: {error}");
+	} else {
+		log::warn!("skipping autostart sync until the data recovery choice is made");
 	}
 
 	if settings.fetch_icons {
 		let _ = std::fs::create_dir_all(paths.icons_dir());
 	}
 
-	let visible = !args.hidden || apps.apps.is_empty() || !settings.onboarding_done;
+	let visible = (
+		!args.hidden
+		|| apps.apps.is_empty()
+		|| !settings.onboarding_done
+		|| !data_issues.is_empty()
+	);
 	if !visible {
 		log::info!("starting hidden in the tray");
 	}
@@ -110,6 +116,7 @@ fn main() {
 		state,
 		instance,
 		start_hidden: !visible,
+		data_issues,
 	};
 
 	let options = eframe::NativeOptions {

@@ -84,6 +84,21 @@ data/
 Each installation folder gets a `.upgradium/` metadata directory containing the installed file
 manifest and backups of replaced files.
 
+## Data compatibility
+
+`settings.json`, `apps.json`, `state.json` and install manifests carry a `schema` version.
+Upgradium reads older schemas by migrating them (with a copy in `data/backups/`), and additive
+fields are filled with defaults automatically.
+
+If a file was written by a newer Upgradium or cannot be parsed, the app offers:
+
+- **Best effort** — keep whatever could be read and immediately rewrite all data in the current
+  format (the previous files are copied to `data/backups/` first).
+- **Start from scratch** — reset settings and the tracked-app list; installed apps and their
+  folders are left untouched.
+
+Downgrades are not supported: newer fields are dropped when an older binary rewrites the files.
+
 ## Build from source
 
 Requirements: Rust 1.95+ and the platform toolchain (MSVC on Windows, Xcode command line tools on

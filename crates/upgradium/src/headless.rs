@@ -1,33 +1,39 @@
 use std::io::Write;
 
-use upgradium_core::config::{self, load_apps, load_settings, load_state};
+use upgradium_core::config;
 use upgradium_core::github::{self, Client};
 use upgradium_core::paths::Paths;
 use upgradium_core::select;
 
 /// Headless `--check` used for smoke tests and cron-like usage.
 pub fn run(paths: &Paths) -> i32 {
-	let settings = match load_settings(paths) {
-		Ok(settings) => settings.normalized(),
-		Err(error) => {
-			eprintln!("Cannot read settings: {error}");
+	let settings_loaded = config::load_settings_recovering(paths);
+	let apps_loaded = config::load_apps_recovering(paths);
+	let mut state = config::load_state_recovering(paths);
+	let mut issues = settings_loaded.issues;
+	issues.extend(apps_loaded.issues);
+	let settings = settings_loaded.value.normalized();
+	let apps = apps_loaded.value;
+
+	if !issues.is_empty() {
+		for issue in &issues {
+			eprintln!("Data warning: {}: {}", issue.file, issue.detail);
+		}
+		eprintln!("Saving best-effort data in the current format.");
+		if let Err(error) = config::backup_data_files(paths) {
+			eprintln!("Cannot back up the current data: {error}");
 			return 1;
 		}
-	};
-	let apps = match load_apps(paths) {
-		Ok(apps) => apps,
-		Err(error) => {
-			eprintln!("Cannot read apps: {error}");
+		let saved = (
+			config::save_settings(paths, &settings)
+			. and_then(|_| config::save_apps(paths, &apps))
+			. and_then(|_| config::save_state(paths, &state))
+		);
+		if let Err(error) = saved {
+			eprintln!("Cannot save recovered data: {error}");
 			return 1;
 		}
-	};
-	let mut state = match load_state(paths) {
-		Ok(state) => state,
-		Err(error) => {
-			eprintln!("Cannot read state: {error}");
-			return 1;
-		}
-	};
+	}
 
 	if apps.apps.is_empty() {
 		println!(

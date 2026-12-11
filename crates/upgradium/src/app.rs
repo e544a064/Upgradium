@@ -3,7 +3,8 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 use upgradium_core::autostart;
 use upgradium_core::config::{
-	self, AppConfig, AppsFile, LatestRelease, SCHEMA, Settings, StateFile, Theme,
+	self, AppConfig, AppsFile, DataIssue, LatestRelease, APPS_SCHEMA, SETTINGS_SCHEMA, Settings,
+	StateFile, STATE_SCHEMA, Theme,
 };
 use upgradium_core::github::RateLimit;
 use upgradium_core::paths::Paths;
@@ -148,6 +149,7 @@ pub struct App {
 	frames: u64,
 	pending_show: bool,
 	pending_quit: bool,
+	data_issues: Vec<DataIssue>,
 }
 
 pub struct AppInit {
@@ -157,6 +159,7 @@ pub struct AppInit {
 	pub state: StateFile,
 	pub instance: Option<InstanceGuard>,
 	pub start_hidden: bool,
+	pub data_issues: Vec<DataIssue>,
 }
 
 impl App {
@@ -180,6 +183,10 @@ impl App {
 			rows.iter().map(|row| row.config.clone()).collect(),
 			init.state.clone(),
 		);
+		let has_data_issues = !init.data_issues.is_empty();
+		if has_data_issues {
+			worker.send(Command::SetPaused(true));
+		}
 
 		let icon_bytes: &[u8] = if cfg!(target_os = "macos") {
 			include_bytes!(concat!(
@@ -224,6 +231,7 @@ impl App {
 			frames: 0,
 			pending_show: false,
 			pending_quit: false,
+			data_issues: init.data_issues,
 		}
 	}
 
@@ -280,9 +288,121 @@ impl App {
 		);
 	}
 
-	pub fn persist_config(&mut self) {
+	pub fn apply_recovery(&mut self, fresh: bool) {
+		if let Err(error) = config::backup_data_files(&self.paths) {
+			log::warn!("cannot back up data before recovery: {error}");
+		}
+		if fresh {
+			self.settings = Settings::default();
+			self.apps.clear();
+			self.state = StateFile::default();
+			self.edit = None;
+			self.view = View::Library;
+		}
+		self.settings = self.settings.clone().normalized();
+		self.settings.schema = SETTINGS_SCHEMA;
+		self.state.schema = STATE_SCHEMA;
 		let apps_file = AppsFile {
-			schema: SCHEMA,
+			schema: APPS_SCHEMA,
+			apps: self.apps.iter().map(|row| row.config.clone()).collect(),
+		};
+		let saved = (
+			config::save_settings(&self.paths, &self.settings)
+			. and_then(|_| config::save_apps(&self.paths, &apps_file))
+			. and_then(|_| config::save_state(&self.paths, &self.state))
+		);
+		if let Err(error) = saved {
+			self.toast(format!("Cannot save recovered data: {error}"), true);
+		}
+		if let Err(error) = autostart::set_autostart(
+			self.settings.start_at_login, self.settings.start_hidden
+		) {
+			log::warn!("cannot update autostart after recovery: {error}");
+		}
+		self.data_issues.clear();
+		self.worker.send(Command::SetPaused(false));
+		self.sync_worker();
+		self.toast(
+			if fresh {
+				"Started with fresh data"
+			} else {
+				"Kept the data that could be read"
+			},
+			false,
+		);
+	}
+
+	fn draw_recovery_modal(&mut self, ctx: &egui::Context) {
+		if self.data_issues.is_empty() {
+			return;
+		}
+		let palette = self.palette;
+		let mut choice: Option<bool> = None;
+		egui::Modal::new(egui::Id::unique("data_recovery")).show(ctx, |ui| {
+			ui.set_max_width(560.0);
+			ui.label(
+				egui::RichText::new("Data could not be loaded normally")
+				. font(theme::semibold(20.0)),
+			);
+			ui.add_space(4.0);
+			ui.label(
+				egui::RichText::new("This can happen after a downgrade or if the data files were corrupted.")
+				. size(12.5)
+				. color(palette.muted),
+			);
+			ui.add_space(8.0);
+			egui::ScrollArea::vertical()
+			. max_height(140.0)
+			. show(ui, |ui| {
+				for issue in &self.data_issues {
+					ui.label(
+						egui::RichText::new(format!("{}: {}", issue.file, issue.detail))
+						. size(11.5)
+						. color(palette.warn),
+					);
+				}
+			});
+			ui.add_space(10.0);
+			ui.horizontal(|ui| {
+				if (
+					ui
+					. add(ui::widgets::primary_button(
+						"Best effort (keep what can be read)",
+						palette,
+					))
+					. clicked()
+				) {
+					choice = Some(false);
+				}
+				if (
+					ui
+					. add(
+						egui::Button::new(
+							egui::RichText::new("Start from scratch").color(palette.danger),
+						)
+						. fill(palette.surface_2)
+						. stroke(egui::Stroke::new(1.0, palette.danger))
+						. corner_radius(egui::CornerRadius::same(8)),
+					)
+					. clicked()
+				) {
+					choice = Some(true);
+				}
+			});
+			ui.add_space(6.0);
+			ui.label(
+				egui::RichText::new("Best effort immediately rewrites the files in the current format. A backup is kept in data/backups.")
+				. size(10.5)
+				. color(palette.muted),
+			);
+		});
+		if let Some(fresh) = choice {
+			self.apply_recovery(fresh);
+		}
+	}
+
+	pub fn persist_config(&mut self) {		let apps_file = AppsFile {
+			schema: APPS_SCHEMA,
 			apps: self.apps.iter().map(|row| row.config.clone()).collect(),
 		};
 		if let Err(error) = config::save_apps(&self.paths, &apps_file) {
@@ -296,7 +416,7 @@ impl App {
 
 	pub fn persist_apps_only(&mut self) {
 		let apps_file = AppsFile {
-			schema: SCHEMA,
+			schema: APPS_SCHEMA,
 			apps: self.apps.iter().map(|row| row.config.clone()).collect(),
 		};
 		if let Err(error) = config::save_apps(&self.paths, &apps_file) {
@@ -692,6 +812,7 @@ impl eframe::App for App {
 
 		self.draw_remove_confirmation(&ctx);
 		self.draw_about(&ctx);
+		self.draw_recovery_modal(&ctx);
 	}
 }
 
