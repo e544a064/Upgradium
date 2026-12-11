@@ -44,6 +44,7 @@ pub struct Selection<'a> {
 pub enum AssetKind {
 	Zip,
 	Exe,
+	AppImage,
 }
 
 impl AssetKind {
@@ -53,6 +54,8 @@ impl AssetKind {
 			Some(Self::Zip)
 		} else if name.ends_with(".exe") {
 			Some(Self::Exe)
+		} else if name.ends_with(".appimage") {
+			Some(Self::AppImage)
 		} else {
 			None
 		}
@@ -62,6 +65,7 @@ impl AssetKind {
 		match self {
 			Self::Zip => "zip archive",
 			Self::Exe => "single executable",
+			Self::AppImage => "AppImage executable",
 		}
 	}
 }
@@ -228,6 +232,10 @@ pub fn asset_score(asset: &Asset, platform: Platform) -> i32 {
 	// Prefer portable archives over single-file assets.
 	if name.ends_with(".zip") {
 		score += 10;
+	} else if name.ends_with(".appimage") {
+		if matches!(platform, Platform::Linux) {
+			score += 10;
+		}
 	} else if name.ends_with(".exe") {
 		score += 5;
 	} else if name.ends_with(".tar.gz") || name.ends_with(".tar.xz") {
@@ -357,6 +365,31 @@ mod tests {
 	fn recognizes_asset_kinds() {
 		assert_eq!(AssetKind::from_name("a.zip"), Some(AssetKind::Zip));
 		assert_eq!(AssetKind::from_name("A.EXE"), Some(AssetKind::Exe));
+		assert_eq!(
+			AssetKind::from_name("A.AppImage"),
+			Some(AssetKind::AppImage)
+		);
+		assert_eq!(
+			AssetKind::from_name("a.appimage"),
+			Some(AssetKind::AppImage)
+		);
 		assert_eq!(AssetKind::from_name("a.msi"), None);
+	}
+
+	#[test]
+	fn default_pattern_supports_appimage() {
+		let mut release = release("v1.0.0", false);
+		release.assets = vec![
+			asset("app-linux-x86_64.AppImage"),
+			asset("app-windows-x64.zip"),
+			asset("app-macos-universal.zip"),
+		];
+		let app = AppConfig::default();
+
+		let (picked, _) = pick_asset(&release, app.asset_pattern(), Platform::Linux).unwrap();
+		assert_eq!(picked.unwrap().name, "app-linux-x86_64.AppImage");
+
+		let (picked, _) = pick_asset(&release, app.asset_pattern(), Platform::Windows).unwrap();
+		assert_eq!(picked.unwrap().name, "app-windows-x64.zip");
 	}
 }

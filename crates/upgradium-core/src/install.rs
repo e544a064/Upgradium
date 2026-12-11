@@ -224,9 +224,11 @@ pub fn install_asset(
 ) -> Result<InstallReport> {
 	match AssetKind::from_name(request.asset_name) {
 		Some(AssetKind::Zip) => install_zip(asset_path, request, cancel, progress),
-		Some(AssetKind::Exe) => install_single_file(asset_path, request, cancel, progress),
+		Some(AssetKind::Exe) | Some(AssetKind::AppImage) => {
+			install_single_file(asset_path, request, cancel, progress)
+		}
 		None => Err(Error::UnsupportedArchive(format!(
-			"`{}` is not a .zip or .exe asset",
+			"`{}` is not a .zip, .exe or .AppImage asset",
 			request.asset_name
 		))),
 	}
@@ -278,7 +280,7 @@ fn install_single_file(
 		let old_exe_files = (
 			old_manifest
 			. as_ref()
-			. filter(|old| old.kind == "exe")
+			. filter(|old| matches!(old.kind.as_str(), "exe" | "appimage"))
 			. map(|old| old.files.as_slice())
 			. unwrap_or(&[])
 		);
@@ -315,14 +317,23 @@ fn install_single_file(
 		});
 
 		move_file(&staged, &target)?;
+		#[cfg(unix)]
+		{
+			use std::os::unix::fs::PermissionsExt;
+			fs::set_permissions(&target, fs::Permissions::from_mode(0o755))?;
+		}
 		progress(1, 1);
 
+		let kind = match AssetKind::from_name(request.asset_name) {
+			Some(AssetKind::AppImage) => "appimage",
+			_ => "exe",
+		};
 		let manifest = Manifest {
 			schema: MANIFEST_SCHEMA,
 			version: request.version.to_string(),
 			source: request.source.to_string(),
 			asset: request.asset_name.to_string(),
-			kind: "exe".to_string(),
+			kind: kind.to_string(),
 			installed_at: stamp,
 			files: vec![target_name.clone()],
 		};
@@ -717,6 +728,54 @@ mod tests {
 
 		assert!(install.join("tool.exe").exists());
 		assert!(!install.join("tool.exe.exe").exists());
+
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	#[test]
+	fn installs_appimage_with_constant_name() {
+		let dir = std::env::temp_dir().join(format!(
+			"upgradium-appimage-{}",
+			crate::util::new_id()
+		));
+		let install = dir.join("app");
+		fs::create_dir_all(&install).unwrap();
+		let source = dir.join("tool-1.2.3-x86_64.AppImage");
+		fs::write(&source, b"binary").unwrap();
+
+		let request = InstallRequest {
+			install_dir: &install,
+			version: "1.2.3",
+			source: "owner/repo",
+			asset_name: "tool-1.2.3-x86_64.AppImage",
+			basename: Some("tool"),
+			clean_install: false,
+			backup_sets: 1,
+			strip_root: true,
+			include: &[],
+			exclude: &[],
+		};
+		let report =
+			install_asset(&source, &request, &AtomicBool::new(false), &mut |_, _| {}).unwrap();
+
+		assert_eq!(report.launch, Some(install.join("tool.AppImage")));
+		assert_eq!(fs::read(install.join("tool.AppImage")).unwrap(), b"binary");
+
+		let manifest = read_manifest(&install).unwrap().unwrap();
+		assert_eq!(manifest.kind, "appimage");
+		assert_eq!(manifest.files, vec!["tool.AppImage".to_string()]);
+
+		#[cfg(unix)]
+		{
+			use std::os::unix::fs::PermissionsExt;
+			let mode = (
+				fs::metadata(install.join("tool.AppImage"))
+				. unwrap()
+				. permissions()
+				. mode()
+			);
+			assert_ne!(mode & 0o111, 0);
+		}
 
 		let _ = fs::remove_dir_all(&dir);
 	}

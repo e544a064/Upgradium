@@ -398,7 +398,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
 					},
 				);
 				ui.label(
-					RichText::new("Archives are extracted here; single .exe assets are copied in. Clean install only applies to archives.")
+					RichText::new("Archives are extracted here; single .exe or .AppImage assets are copied in. Clean install only applies to archives.")
 					. size(10.5)
 					. color(palette.muted),
 				);
@@ -420,7 +420,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
 				widgets::field_label(
 					ui,
 					"Executable name",
-					Some("optional; only for single .exe assets, extension is preserved"),
+					Some("optional; only for single .exe or .AppImage assets, extension is preserved"),
 					palette,
 				);
 				widgets::text_field(
@@ -435,13 +435,13 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
 				widgets::field_label(
 					ui,
 					"Asset pattern",
-					Some("regex on the asset file name; empty = any .zip or .exe"),
+					Some("regex on the asset file name; empty = any .zip, .exe or .AppImage"),
 					palette,
 				);
 				widgets::text_field(
 					ui,
 					&mut form.asset_regex,
-					r"(?i)windows.*x64.*\.(zip|exe)$",
+					r"(?i)x86_64.*\.(zip|exe|AppImage)$",
 				);
 
 				ui.add_space(4.0);

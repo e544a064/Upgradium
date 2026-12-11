@@ -93,7 +93,7 @@ pub struct AppConfig {
 	pub owner: String,
 	pub repo: String,
 	pub install_dir: PathBuf,
-	/// Regex applied to release asset file names. Empty means "any .zip or .exe".
+	/// Regex applied to release asset file names. Empty means "any .zip, .exe or .AppImage".
 	pub asset_regex: String,
 	pub allow_prerelease: bool,
 	/// Regex a release tag or name must match. Empty disables the filter.
@@ -162,7 +162,7 @@ impl AppConfig {
 	pub fn asset_pattern(&self) -> &str {
 		let pattern = self.asset_regex.trim();
 		if pattern.is_empty() {
-			r"(?i)\.(zip|exe)$"
+			r"(?i)\.(zip|exe|appimage)$"
 		} else {
 			pattern
 		}

@@ -39,7 +39,7 @@ while Upgradium is closed.
 | --- | --- |
 | `owner`, `repo` | GitHub repository. The UI accepts a full URL and fills these in. |
 | `install_dir` | Folder that receives the extracted archive. Created on first update. |
-| `asset_regex` | Regex on release asset file names. Empty means any `.zip` or `.exe`. |
+| `asset_regex` | Regex on release asset file names. Empty means any `.zip`, `.exe` or `.AppImage`. |
 | `allow_prerelease` | Include GitHub pre-releases / release candidates. |
 | `tag_include`, `tag_exclude` | Regexes applied to the release tag or title. Empty disables a filter. |
 | `clean_install` | Remove files from the previous manifest that are absent in the new archive. |
@@ -49,7 +49,7 @@ while Upgradium is closed.
 | `relaunch` | Start the updated app again (best-effort detection). |
 | `predownload` | `null` follows the global setting, `true`/`false` overrides it. |
 | `installed_version` | Free-form version string used for update detection. |
-| `install_basename` | Optional base name for single `.exe` assets; the asset extension is kept. `null` keeps the asset's own filename. |
+| `install_basename` | Optional base name for single `.exe` / `.AppImage` assets; the asset extension is kept. `null` keeps the asset's own filename. |
 | `color` | Reserved for future per-app accents. |
 
 ## settings.json

@@ -29,12 +29,12 @@ tools/make_icons.py       deterministic icon generation
 
 ## Install flow
 
-1. Download (or reuse a pre-downloaded) zip or exe, verifying the size.
+1. Download (or reuse a pre-downloaded) zip, exe or AppImage, verifying the size.
 2. For zips: validate every entry (no absolute paths, no `..`, no symlinks, size/count caps,
    reserved `.upgradium/` path rejected), then extract into `.upgradium/staging-*` with root
    stripping and include/exclude regexes.
-   For single `.exe` assets: resolve the target name (optional basename, extension preserved) and
-   copy the file into the same staging area.
+   For single `.exe` / `.AppImage` assets: resolve the target name (optional basename, extension
+   preserved), copy the file into the same staging area, and mark it executable on Unix.
 3. Check running processes inside the install folder; optionally request a polite close and wait.
 4. Move replaced files into `.upgradium/backups/<timestamp>-<tag>/`, then move staged files into
    place. Any error reverses the journal and restores the originals.

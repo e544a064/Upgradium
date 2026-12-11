@@ -2,7 +2,7 @@
 
 **Upgradium is a portable desktop app updater for Windows, Linux and macOS**, inspired by
 [Obtainium](https://github.com/ImranR98/Obtainium). It watches the GitHub releases of the apps you
-track, tells you when something new is available, and installs the portable zip for you — only
+track, tells you when something new is available, and installs the portable release for you - only
 after you approve it.
 
 ![Upgradium library](docs/screenshot-library.png)
@@ -14,10 +14,10 @@ after you approve it.
   e.g. **“3 new updates”**.
 - Optionally pre-downloads updates in the background so installing is instant.
 - Installs only when you click **Update** (or **Update all** in the updates-only view).
-- Extracts release zips or copies single `.exe` assets into the folder you chose, keeps a backup,
-  and rolls back if anything goes wrong.
-- Optionally renames a single-file executable to a stable name (for example `yt-dlp.exe`), keeping
-  its extension.
+- Extracts release zips or copies single `.exe` / `.AppImage` assets into the folder you chose,
+  keeps a backup, and rolls back if anything goes wrong.
+- Optionally renames a single-file executable to a stable name (for example `yt-dlp.exe` or
+  `MyApp.AppImage`), keeping its extension.
 - Detects a running app before updating. It can ask the app to close politely; otherwise it skips
   the app during “update all” and reports the failure afterwards.
 - Never runs installers, never deletes unrelated files (unless you enable **clean install**), and
@@ -27,8 +27,8 @@ after you approve it.
 
 - GitHub release tracking with ETag caching and optional personal access token support.
 - Stable-only by default; opt into pre-releases, release-tag regex filters and asset-name regexes.
-- Platform-aware asset selection when several files match, preferring portable zips over single
-  executables when both are available.
+- Platform-aware asset selection when several files match, preferring the platform-appropriate
+  artifact (zips on Windows/macOS, AppImages on Linux) and zips over single executables elsewhere.
 - Dark/light Material-inspired UI with search, an “Updates only” filter and per-app cards.
 - Merge or clean install, include/exclude path filters, top-level folder stripping.
 - Backups of replaced files with rollback on failure.
@@ -58,7 +58,8 @@ the release/asset filters, and press **Add app**. Press **Detect release** first
 release and asset Upgradium would pick.
 
 Upgradium is not a package manager: it works best with portable applications distributed as zip
-archives. `.tar.gz`, installers and package-manager apps are out of scope for this version.
+archives, single executables or AppImages. `.tar.gz`, installers and package-manager apps are out
+of scope for this version.
 
 ## Where data lives
 
@@ -136,9 +137,10 @@ See [docs/building.md](docs/building.md) for the release pipeline and
 - Windows notifications from a portable executable depend on the system notification settings.
   If a toast is suppressed, the tray menu/tooltip and the in-app status still report updates.
 - Release digests are stored but checksum verification is not enforced yet.
-- Only portable zip archives and single `.exe` assets are installed; installers, `.dmg`, `.deb`,
-  `.rpm` and package-manager apps are out of scope for this version. A `.exe` asset is copied into
-  the installation folder, not executed, so installer-style executables will not work.
+- Only portable zip archives and single `.exe` / `.AppImage` assets are installed; installers,
+  `.dmg`, `.deb`, `.rpm` and package-manager apps are out of scope for this version. Single-file
+  assets are copied into the installation folder, not executed, so installer-style executables will
+  not work.
 - macOS builds are ad-hoc signed and not notarized.
 - Linux AppImage needs a working GL/X11/Wayland stack and, on GNOME, the AppIndicator extension
   for the tray icon.
