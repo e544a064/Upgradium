@@ -75,27 +75,31 @@ pub fn launch_candidate(install_dir: &Path, app_name: &str) -> Option<PathBuf> {
 	#[cfg(target_os = "linux")]
 	{
 		let _ = app_name;
-		std::fs::read_dir(install_dir)
-		. ok()?
-		. flatten()
-		. map(|entry| entry.path())
-		. find(|path| {
-			path.is_file() && (
-				path
-				. extension()
-				. is_some_and(|extension| extension.eq_ignore_ascii_case("AppImage"))
-			)
-		})
+		return (
+			std::fs::read_dir(install_dir)
+			. ok()?
+			. flatten()
+			. map(|entry| entry.path())
+			. find(|path| {
+				path.is_file() && (
+					path
+					. extension()
+					. is_some_and(|extension| extension.eq_ignore_ascii_case("AppImage"))
+				)
+			})
+		)
 	}
 
 	#[cfg(target_os = "macos")]
 	{
 		let _ = app_name;
-		std::fs::read_dir(install_dir)
-		. ok()?
-		. flatten()
-		. map(|entry| entry.path())
-		. find(|path| path.extension().is_some_and(|extension| extension == "app"))
+		return (
+			std::fs::read_dir(install_dir)
+			. ok()?
+			. flatten()
+			. map(|entry| entry.path())
+			. find(|path| path.extension().is_some_and(|extension| extension == "app"))
+		)
 	}
 
 	#[allow(unreachable_code)]
