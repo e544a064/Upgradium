@@ -132,10 +132,12 @@ pub fn launch_detached(path: &Path) -> Result<()> {
 	. map_err(|error| Error::Other(format!("cannot launch app: {error}")))
 }
 
+#[cfg(windows)]
 trait FileSize {
 	fn file_size(&self) -> Option<u64>;
 }
 
+#[cfg(windows)]
 impl FileSize for PathBuf {
 	fn file_size(&self) -> Option<u64> {
 		std::fs::metadata(self).ok().map(|metadata| metadata.len())
