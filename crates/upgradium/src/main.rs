@@ -113,8 +113,12 @@ fn main() {
 		let _ = std::fs::create_dir_all(paths.icons_dir());
 	}
 
+	let startup_link = startup_shortcut();
+	if let Some(link) = &startup_link {
+		log::info!("started from a Startup shortcut: {}", link.display());
+	}
 	let visible = (
-		!args.hidden
+		!(args.hidden || startup_link.is_some())
 		|| apps.apps.is_empty()
 		|| !settings.onboarding_done
 		|| !data_issues.is_empty()
@@ -223,6 +227,64 @@ fn parse_args() -> Args {
 		}
 	}
 	args
+}
+
+/// The Startup-folder shortcut that launched this process, if any.
+///
+/// The shell sets `STARTF_TITLEISLINKNAME` and puts the invoked `.lnk` path in
+/// `lpTitle` when a shortcut starts the process, so a shortcut dropped into
+/// `shell:startup` is detected without a dedicated command-line flag.
+#[cfg(windows)]
+fn startup_shortcut() -> Option<PathBuf> {
+	use std::ffi::OsString;
+	use std::os::windows::ffi::OsStringExt;
+	use windows_sys::Win32::System::Threading::{
+		GetStartupInfoW, STARTF_TITLEISLINKNAME, STARTUPINFOW,
+	};
+
+	let mut info: STARTUPINFOW = unsafe { std::mem::zeroed() };
+	info.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+	unsafe { GetStartupInfoW(&mut info) };
+	if (info.dwFlags & STARTF_TITLEISLINKNAME) == 0 || info.lpTitle.is_null() {
+		return None;
+	}
+	let mut len = 0;
+	while (unsafe { *info.lpTitle.add(len) }) != 0 {
+		len += 1;
+	}
+	let title = unsafe { std::slice::from_raw_parts(info.lpTitle, len) };
+	let link = PathBuf::from(OsString::from_wide(title));
+
+	let mut folders = Vec::new();
+	if let Some(appdata) = std::env::var_os("APPDATA") {
+		folders.push(
+			PathBuf::from(appdata)
+			. join("Microsoft")
+			. join("Windows")
+			. join("Start Menu")
+			. join("Programs")
+			. join("Startup"),
+		);
+	}
+	if let Some(programdata) = std::env::var_os("PROGRAMDATA") {
+		folders.push(
+			PathBuf::from(programdata)
+			. join("Microsoft")
+			. join("Windows")
+			. join("Start Menu")
+			. join("Programs")
+			. join("Startup"),
+		);
+	}
+	folders
+	. iter()
+	. any(|folder| upgradium_core::util::is_descendant_of(&link, folder))
+	. then_some(link)
+}
+
+#[cfg(not(windows))]
+fn startup_shortcut() -> Option<PathBuf> {
+	None
 }
 
 fn print_help() {
