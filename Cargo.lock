@@ -3911,10 +3911,12 @@ dependencies = [
  "image",
  "log",
  "notify-rust",
+ "raw-window-handle",
  "rfd",
  "serde_json",
  "tray-icon",
  "upgradium-core",
+ "windows-sys 0.61.2",
  "winreg",
  "winresource",
 ]

@@ -136,13 +136,16 @@ fn main() {
 	};
 
 	let options = eframe::NativeOptions {
-		viewport: egui::ViewportBuilder::default()
-			.with_title("Upgradium")
-			.with_app_id("upgradium")
-			.with_inner_size([1120.0, 760.0])
-			.with_min_inner_size([860.0, 580.0])
-			.with_icon(window_icon())
-			.with_visible(visible),
+		viewport: (
+			egui::ViewportBuilder::default()
+			. with_title("Upgradium")
+			. with_app_id("upgradium")
+			. with_inner_size([1120.0, 760.0])
+			. with_min_inner_size([860.0, 580.0])
+			. with_icon(window_icon())
+			. with_visible(visible)
+			. with_active(visible)
+		),
 		centered: true,
 		..Default::default()
 	};

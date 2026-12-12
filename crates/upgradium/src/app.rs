@@ -216,6 +216,9 @@ impl App {
 		if tray.is_none() {
 			log::warn!("no tray icon available; window will still open on launch");
 		}
+		// Without a tray icon a hidden start would leave no way to show the
+		// window, so fall back to a normal visible launch.
+		let start_hidden = init.start_hidden && tray.is_some();
 
 		Self {
 			icons: IconCache::new(init.paths.icons_dir()),
@@ -239,7 +242,7 @@ impl App {
 			quitting: false,
 			about_open: false,
 			applied_theme,
-			start_hidden: init.start_hidden,
+			start_hidden,
 			hid_once: false,
 			frames: 0,
 			pending_show: false,
@@ -897,14 +900,20 @@ impl App {
 }
 
 impl eframe::App for App {
-	fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+	fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
 		self.frames += 1;
 
-		if self
-			.instance
-			.as_ref()
-			.is_some_and(|guard| guard.take_show_request())
-		{
+		// eframe shows the window once after the first painted frame. Cloak it
+		// first so a hidden start is never composited.
+		if self.start_hidden && !self.hid_once {
+			set_window_cloaked(&*frame, true);
+		}
+
+		if (
+			self.instance
+			. as_ref()
+			. is_some_and(|guard| guard.take_show_request())
+		) {
 			self.show_window();
 		}
 
@@ -921,7 +930,7 @@ impl eframe::App for App {
 		ctx.request_repaint_after(Duration::from_millis(300));
 	}
 
-	fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+	fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
 		let ctx = ui.ctx().clone();
 
 		if self.pending_quit {
@@ -930,6 +939,7 @@ impl eframe::App for App {
 		} else {
 			if self.pending_show {
 				self.pending_show = false;
+				set_window_cloaked(&*frame, false);
 				ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
 				ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
 				ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -966,6 +976,34 @@ impl eframe::App for App {
 		self.draw_recovery_modal(&ctx);
 	}
 }
+
+/// Hide a window from the compositor without changing its native visibility.
+/// eframe shows the window once after the first painted frame, so cloaking it
+/// first keeps a hidden start from flashing on screen.
+#[cfg(windows)]
+fn set_window_cloaked(handle: &impl raw_window_handle::HasWindowHandle, cloaked: bool) {
+	use raw_window_handle::RawWindowHandle;
+	use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAK, DwmSetWindowAttribute};
+
+	let Ok(window) = handle.window_handle() else {
+		return;
+	};
+	let RawWindowHandle::Win32(win32) = window.as_raw() else {
+		return;
+	};
+	let value: i32 = if cloaked { 1 } else { 0 };
+	unsafe {
+		DwmSetWindowAttribute(
+			win32.hwnd.get() as _,
+			DWMWA_CLOAK as u32,
+			&value as *const i32 as *const _,
+			std::mem::size_of::<i32>() as u32,
+		);
+	}
+}
+
+#[cfg(not(windows))]
+fn set_window_cloaked(_handle: &impl raw_window_handle::HasWindowHandle, _cloaked: bool) {}
 
 impl App {
 	fn draw_remove_confirmation(&mut self, ctx: &egui::Context) {
