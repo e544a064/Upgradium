@@ -1,4 +1,5 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+#![allow(unused_parens)]
 
 mod app;
 mod headless;
@@ -85,14 +86,14 @@ fn main() {
 		);
 	}
 	let mut apps = apps_loaded.value;
-	if (
+	if
 		data_issues.is_empty()
 		&& upgradium_core::self_update::reconcile_self_version(
 			&mut apps,
 			env!("CARGO_PKG_VERSION"),
 		)
 		&& let Err(error) = config::save_apps(&paths, &apps)
-	) {
+	{
 		log::warn!("cannot persist self-update version: {error}");
 	}
 

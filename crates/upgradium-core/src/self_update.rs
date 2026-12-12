@@ -207,7 +207,6 @@ mod tests {
 			if let Some(parent) = bundle.parent() {
 				assert!(is_self_install(parent));
 			}
-			return;
 		}
 
 		#[cfg(not(target_os = "macos"))]

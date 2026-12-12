@@ -57,13 +57,13 @@ impl Tray {
 			TrayIconBuilder::new()
 			. with_menu(Box::new(menu))
 			. with_tooltip("Upgradium")
-			. with_icon(icon)
+			. with_icon(icon.clone())
 			. with_menu_on_left_click(false)
 		);
 
 		#[cfg(target_os = "macos")]
 		{
-			builder = builder.with_icon_as_template(true);
+			builder = builder.with_icon_templated(icon);
 		}
 
 		match builder.build() {

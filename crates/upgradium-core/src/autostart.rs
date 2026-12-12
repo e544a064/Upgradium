@@ -49,6 +49,7 @@ pub fn autostart_enabled() -> bool {
 }
 
 pub fn set_autostart(enabled: bool, hidden: bool) -> Result<()> {
+	#[allow(unused_variables)]
 	let hidden_arg = if hidden { " --hidden" } else { "" };
 	#[cfg(windows)]
 	{

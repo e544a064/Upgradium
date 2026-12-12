@@ -867,6 +867,7 @@ impl Worker {
 					self.state.apps
 					. get(&app.id)
 					. is_some_and(|state| state.update_available(app))
+				)
 			})
 			. map(|app| app.id.clone())
 			. collect()
