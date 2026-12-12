@@ -213,9 +213,11 @@ fn parse_args() -> Args {
 				args.relaunch_after = iter.next().and_then(|value| value.parse().ok());
 			}
 			other if other.starts_with("--relaunch-after=") => {
-				args.relaunch_after = other
+				args.relaunch_after = (
+					other
 					. split_once('=')
-					. and_then(|(_, value)| value.parse().ok());
+					. and_then(|(_, value)| value.parse().ok())
+				);
 			}
 			_ => {}
 		}
