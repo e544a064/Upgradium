@@ -1,6 +1,7 @@
 use std::io::Write;
 
 use upgradium_core::config;
+use upgradium_core::direct;
 use upgradium_core::github::{self, Client};
 use upgradium_core::paths::Paths;
 use upgradium_core::select;
@@ -63,6 +64,35 @@ pub fn run(paths: &Paths) -> i32 {
 		let _ = std::io::stdout().flush();
 
 		let etag = state.state(&app.id).and_then(|state| state.etag.clone());
+		if app.is_direct() {
+			match direct::check(client.http(), app, etag.as_deref()) {
+				Ok(checked) => {
+					let latest = if checked.not_modified {
+						state.state(&app.id).and_then(|entry| entry.latest.clone())
+					} else {
+						let etag = checked.etag;
+						let latest = checked.latest;
+						let entry = state.app_mut(&app.id);
+						entry.etag = etag.or(entry.etag.clone());
+						entry.latest = latest.clone();
+						entry.last_error = None;
+						entry.downloaded = None;
+						latest
+					};
+					state.app_mut(&app.id).last_checked =
+						Some(upgradium_core::util::now_unix());
+					report(latest, app);
+				}
+				Err(error) => {
+					failures += 1;
+					println!("error: {error}");
+					let entry = state.app_mut(&app.id);
+					entry.last_checked = Some(upgradium_core::util::now_unix());
+					entry.last_error = Some(error.to_string());
+				}
+			}
+			continue;
+		}
 		match client.fetch_releases(&app.owner, &app.repo, etag.as_deref()) {
 			Ok(fetched) => {
 				let latest = if fetched.not_modified {
@@ -100,18 +130,7 @@ pub fn run(paths: &Paths) -> i32 {
 				entry.etag = fetched.etag.clone().or(entry.etag.clone());
 				entry.last_checked = Some(upgradium_core::util::now_unix());
 
-				match latest {
-					Some(latest) if latest.is_newer_than(&app.installed_version) => {
-						println!(
-							"update available: {} ({}, {})",
-							latest.tag,
-							latest.asset_name,
-							upgradium_core::util::format_bytes(latest.asset_size)
-						);
-					}
-					Some(latest) => println!("up to date ({})", latest.tag),
-					None => println!("no matching release"),
-				}
+				report(latest, app);
 			}
 			Err(error) => {
 				failures += 1;
@@ -137,4 +156,19 @@ pub fn run(paths: &Paths) -> i32 {
 	}
 
 	i32::from(failures > 0)
+}
+
+fn report(latest: Option<config::LatestRelease>, app: &config::AppConfig) {
+	match latest {
+		Some(latest) if latest.is_newer_than(&app.installed_version) => {
+			println!(
+				"update available: {} ({}, {})",
+				latest.tag,
+				latest.asset_name,
+				upgradium_core::util::format_bytes(latest.asset_size)
+			);
+		}
+		Some(latest) => println!("up to date ({})", latest.tag),
+		None => println!("no matching release"),
+	}
 }

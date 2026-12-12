@@ -8,6 +8,7 @@
 pub mod archive;
 pub mod autostart;
 pub mod config;
+pub mod direct;
 pub mod download;
 pub mod error;
 pub mod github;

@@ -158,6 +158,9 @@ impl IconCache {
 
 	pub fn get(&self, ctx: &egui::Context, owner: &str) -> Option<egui::TextureHandle> {
 		let key = owner.to_ascii_lowercase();
+		if key.trim().is_empty() {
+			return None;
+		}
 		if let Some(texture) = self.textures.borrow().get(&key) {
 			return Some(texture.clone());
 		}

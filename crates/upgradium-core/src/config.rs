@@ -92,6 +92,11 @@ pub struct AppConfig {
 	pub name: String,
 	pub owner: String,
 	pub repo: String,
+	/// Direct latest-download URL. Empty means a GitHub release source.
+	pub download_url: String,
+	/// Regex used to pull the version out of a direct download's file name or
+	/// final URL. Empty uses the built-in pattern.
+	pub version_regex: String,
 	pub install_dir: PathBuf,
 	/// Regex applied to release asset file names. Empty means "any .zip, .exe or .AppImage".
 	pub asset_regex: String,
@@ -127,6 +132,8 @@ impl Default for AppConfig {
 			name: String::new(),
 			owner: String::new(),
 			repo: String::new(),
+			download_url: String::new(),
+			version_regex: String::new(),
 			install_dir: PathBuf::new(),
 			asset_regex: String::new(),
 			allow_prerelease: false,
@@ -147,16 +154,37 @@ impl Default for AppConfig {
 }
 
 impl AppConfig {
+	pub fn is_direct(&self) -> bool {
+		!self.download_url.trim().is_empty()
+	}
+
 	pub fn source(&self) -> String {
+		if self.is_direct() {
+			self.download_url.trim().to_string()
+		} else {
+			format!("{}/{}", self.owner, self.repo)
+		}
+	}
+
+	/// Short label for cards: the URL host for direct sources.
+	pub fn source_label(&self) -> String {
+		if self.is_direct() {
+			return (
+				url_host(&self.download_url)
+				. unwrap_or_else(|| self.download_url.trim().to_string())
+			);
+		}
 		format!("{}/{}", self.owner, self.repo)
 	}
 
 	pub fn display_name(&self) -> String {
-		if self.name.trim().is_empty() {
-			self.repo.clone()
-		} else {
-			self.name.clone()
+		if !self.name.trim().is_empty() {
+			return self.name.clone();
 		}
+		if self.is_direct() {
+			return self.source_label();
+		}
+		self.repo.clone()
 	}
 
 	pub fn asset_pattern(&self) -> &str {
@@ -173,8 +201,44 @@ impl AppConfig {
 	}
 
 	pub fn validate(&self) -> Result<()> {
-		if self.owner.trim().is_empty() || self.repo.trim().is_empty() {
-			return Err(crate::Error::config("a GitHub repository is required"));
+		if self.is_direct() {
+			let url = (
+				reqwest::Url::parse(self.download_url.trim())
+				. map_err(|error| crate::Error::config(format!("invalid download URL: {error}")))?
+			);
+			if !matches!(url.scheme(), "http" | "https") {
+				return Err(crate::Error::config(
+					"the download URL must start with http:// or https://",
+				));
+			}
+			if url.host_str().is_none() {
+				return Err(crate::Error::config("the download URL has no host"));
+			}
+			if !self.version_regex.trim().is_empty() {
+				regex::Regex::new(self.version_regex.trim())
+				. map_err(|error| {
+					crate::Error::config(format!(
+						"version pattern is not a valid regex: {error}"
+					))
+				})?;
+			}
+		} else {
+			if self.owner.trim().is_empty() || self.repo.trim().is_empty() {
+				return Err(crate::Error::config("a GitHub repository is required"));
+			}
+			if !regex::Regex::new(self.asset_pattern()).is_ok() {
+				return Err(crate::Error::config("asset pattern is not a valid regex"));
+			}
+			for (label, pattern) in [
+				("tag include", &self.tag_include),
+				("tag exclude", &self.tag_exclude),
+			] {
+				if !pattern.trim().is_empty() && regex::Regex::new(pattern).is_err() {
+					return Err(crate::Error::config(format!(
+						"{label} pattern is not a valid regex"
+					)));
+				}
+			}
 		}
 		if self.install_dir.as_os_str().is_empty() {
 			return Err(crate::Error::config("an installation folder is required"));
@@ -187,19 +251,6 @@ impl AppConfig {
 		) {
 			crate::util::normalize_basename(basename)?;
 		}
-		if !regex::Regex::new(self.asset_pattern()).is_ok() {
-			return Err(crate::Error::config("asset pattern is not a valid regex"));
-		}
-		for (label, pattern) in [
-			("tag include", &self.tag_include),
-			("tag exclude", &self.tag_exclude),
-		] {
-			if !pattern.trim().is_empty() && regex::Regex::new(pattern).is_err() {
-				return Err(crate::Error::config(format!(
-					"{label} pattern is not a valid regex"
-				)));
-			}
-		}
 		for pattern in self.include.iter().chain(self.exclude.iter()) {
 			if regex::Regex::new(pattern).is_err() {
 				return Err(crate::Error::config(format!(
@@ -209,6 +260,12 @@ impl AppConfig {
 		}
 		Ok(())
 	}
+}
+
+/// Host of an `http(s)` URL, used for compact display of direct sources.
+pub fn url_host(value: &str) -> Option<String> {
+	let url = reqwest::Url::parse(value.trim()).ok()?;
+	url.host_str().map(str::to_string)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -629,7 +686,29 @@ mod tests {
 		assert!(loaded.issues.is_empty());
 		assert_eq!(loaded.value.apps.len(), 1);
 		assert!(loaded.value.apps[0].install_basename.is_none());
+		assert!(loaded.value.apps[0].download_url.is_empty());
+		assert!(loaded.value.apps[0].version_regex.is_empty());
 		let _ = fs::remove_dir_all(paths.data_dir);
+	}
+
+	#[test]
+	fn direct_source_is_validated() {
+		let mut app = AppConfig {
+			download_url: "https://code.visualstudio.com/sha/download?build=stable".to_string(),
+			install_dir: PathBuf::from("C:/Apps/X"),
+			..AppConfig::default()
+		};
+		assert!(app.is_direct());
+		assert_eq!(app.source(), "https://code.visualstudio.com/sha/download?build=stable");
+		assert_eq!(app.source_label(), "code.visualstudio.com");
+		assert!(app.validate().is_ok());
+
+		app.download_url = "file:///tmp/app.zip".to_string();
+		assert!(app.validate().is_err());
+
+		app.download_url = "https://example.com/latest".to_string();
+		app.version_regex = "(".to_string();
+		assert!(app.validate().is_err());
 	}
 
 	#[test]

@@ -40,12 +40,59 @@ pub fn parse_version(tag: &str) -> Option<Version> {
 }
 
 /// True when `candidate` is newer than `installed`. If either side cannot be
-/// parsed, the versions are only considered different (not ordered).
+/// parsed as semver, numeric components are compared so versions such as
+/// `1.2.3.4` still order correctly.
 pub fn is_newer(candidate: &str, installed: &str) -> bool {
 	match (parse_version(candidate), parse_version(installed)) {
 		(Some(candidate), Some(installed)) => candidate > installed,
-		_ => candidate.trim() != installed.trim(),
+		_ => {
+			let candidate = candidate.trim();
+			let installed = installed.trim();
+			if candidate == installed {
+				return false;
+			}
+			let candidate_parts = numeric_parts(candidate);
+			let installed_parts = numeric_parts(installed);
+			if candidate_parts.is_empty() || installed_parts.is_empty() {
+				return candidate != installed;
+			}
+			compare_numeric(&candidate_parts, &installed_parts) == Ordering::Greater
+		}
 	}
+}
+
+/// All runs of decimal digits in a version-like string.
+fn numeric_parts(value: &str) -> Vec<u64> {
+	let mut parts = Vec::new();
+	let mut current: Option<u64> = None;
+	for byte in value.bytes() {
+		if byte.is_ascii_digit() {
+			let digit = u64::from(byte - b'0');
+			current = Some(current.unwrap_or(0).saturating_mul(10).saturating_add(digit));
+		} else if let Some(part) = current.take() {
+			parts.push(part);
+		}
+	}
+	if let Some(part) = current {
+		parts.push(part);
+	}
+	parts
+}
+
+fn compare_numeric(left: &[u64], right: &[u64]) -> Ordering {
+	for index in 0..left.len().max(right.len()) {
+		let ordering = (
+			left
+			. get(index)
+			. copied()
+			. unwrap_or(0)
+			. cmp(&right.get(index).copied().unwrap_or(0))
+		);
+		if ordering != Ordering::Equal {
+			return ordering;
+		}
+	}
+	Ordering::Equal
 }
 
 /// Order two releases by tag version, falling back to publication date.
@@ -94,5 +141,13 @@ mod tests {
 	fn unparsable_falls_back_to_inequality() {
 		assert!(is_newer("nightly-2024-01-02", "nightly-2024-01-01"));
 		assert!(!is_newer("same", "same"));
+	}
+
+	#[test]
+	fn compares_four_part_versions() {
+		assert!(is_newer("1.2.3.4", "1.2.3.3"));
+		assert!(!is_newer("1.2.3.3", "1.2.3.4"));
+		assert!(is_newer("131.0.6778.86", "131.0.6778.85"));
+		assert!(!is_newer("131.0.6778.86", "131.0.6778.86"));
 	}
 }

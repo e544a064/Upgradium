@@ -10,6 +10,7 @@ use std::time::Duration;
 #[cfg(target_os = "macos")]
 use upgradium_core::archive::{self, ExtractOptions};
 use upgradium_core::config::{self, AppConfig, AppsFile, LatestRelease, APPS_SCHEMA, StateFile};
+use upgradium_core::direct;
 use upgradium_core::github::{self, RateLimit};
 use upgradium_core::install::{self, InstallRequest};
 use upgradium_core::paths::Paths;
@@ -301,6 +302,10 @@ impl Worker {
 
 	fn check_one(&mut self, app: &AppConfig) {
 		let _ = self.events.send(Event::CheckStarted { id: app.id.clone() });
+		if app.is_direct() {
+			self.check_direct(app);
+			return;
+		}
 		let etag = (
 			self.state.apps
 			. get(&app.id)
@@ -358,6 +363,69 @@ impl Worker {
 							outcome_latest = entry.latest.clone();
 						}
 					}
+				}
+			}
+			Err(error) => {
+				let message = error.to_string();
+				log::warn!("{}: {message}", app.display_name());
+				let entry = self.state.apps.entry(app.id.clone()).or_default();
+				entry.last_checked = Some(now);
+				entry.last_error = Some(message.clone());
+				outcome_error = Some(message);
+				outcome_latest = entry.latest.clone();
+			}
+		}
+
+		let _ = self.events.send(Event::CheckFinished {
+			id: app.id.clone(),
+			latest: outcome_latest,
+			error: outcome_error,
+			checked_at: now,
+		});
+		self.save_state();
+	}
+
+	fn check_direct(&mut self, app: &AppConfig) {
+		let cached = (
+			self
+			. state
+			. apps
+			. get(&app.id)
+			. and_then(|entry| entry.latest.clone())
+		);
+		// Only send the validator when there is a release to fall back on.
+		let etag = cached.as_ref().and_then(|_| {
+			self
+			. state
+			. apps
+			. get(&app.id)
+			. and_then(|entry| entry.etag.clone())
+		});
+		let now = now_unix();
+		let mut outcome_latest = None;
+		let mut outcome_error = None;
+
+		match direct::check(self.client.http(), app, etag.as_deref()) {
+			Ok(checked) => {
+				let entry = self.state.apps.entry(app.id.clone()).or_default();
+				entry.last_checked = Some(now);
+				if let Some(etag) = checked.etag {
+					entry.etag = Some(etag);
+				}
+				if checked.not_modified {
+					outcome_latest = entry.latest.clone();
+					outcome_error = entry.last_error.clone();
+				} else if let Some(latest) = checked.latest {
+					if entry.latest.as_ref().map(|old| &old.tag) != Some(&latest.tag) {
+						entry.downloaded = None;
+					}
+					entry.latest = Some(latest.clone());
+					entry.last_error = None;
+					outcome_latest = Some(latest);
+				} else {
+					entry.latest = None;
+					entry.downloaded = None;
+					entry.last_error = None;
 				}
 			}
 			Err(error) => {
@@ -495,9 +563,15 @@ impl Worker {
 		let sender = self.events.clone();
 		let id = app.id.clone();
 		let mut last_report = 0u64;
+		// Never send the GitHub token to a direct third-party URL.
+		let token = if app.is_direct() {
+			None
+		} else {
+			self.client.token()
+		};
 		let result = download::download_to(
 			self.client.http(),
-			self.client.token(),
+			token,
 			&latest.asset_url,
 			&destination,
 			&self.cancel,

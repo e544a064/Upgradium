@@ -186,7 +186,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
 			. map(|row| CardData {
 				id: row.config.id.clone(),
 				name: row.config.display_name(),
-				source: row.config.source(),
+				source: row.config.source_label(),
 				owner: row.config.owner.clone(),
 				is_self: upgradium_core::self_update::is_self_app(&row.config),
 				installed: row.config.installed_version.clone(),
@@ -402,7 +402,12 @@ fn card_ui(
 	widgets::card(ui, palette, |ui| {
 		ui.set_width(ui.available_width());
 		ui.horizontal(|ui| {
-			widgets::avatar(ui, texture, &card.owner, palette);
+			let avatar = if card.owner.is_empty() {
+				&card.source
+			} else {
+				&card.owner
+			};
+			widgets::avatar(ui, texture, avatar, palette);
 			ui.add_space(2.0);
 			ui.vertical(|ui| {
 				let title = ui.add(

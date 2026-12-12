@@ -17,10 +17,18 @@ pub struct Preview {
 	pub error: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SourceKind {
+	Github,
+	Direct,
+}
+
 pub struct EditForm {
 	pub original_id: Option<String>,
+	pub kind: SourceKind,
 	pub name: String,
 	pub source: String,
+	pub version_regex: String,
 	pub install_dir: String,
 	pub asset_regex: String,
 	pub allow_prerelease: bool,
@@ -46,8 +54,10 @@ impl EditForm {
 	pub fn new() -> Self {
 		Self {
 			original_id: None,
+			kind: SourceKind::Github,
 			name: String::new(),
 			source: String::new(),
+			version_regex: String::new(),
 			install_dir: String::new(),
 			asset_regex: String::new(),
 			allow_prerelease: false,
@@ -71,10 +81,21 @@ impl EditForm {
 	}
 
 	pub fn from_config(config: &AppConfig) -> Self {
+		let direct = config.is_direct();
 		Self {
 			original_id: Some(config.id.clone()),
+			kind: if direct {
+				SourceKind::Direct
+			} else {
+				SourceKind::Github
+			},
 			name: config.name.clone(),
-			source: format!("{}/{}", config.owner, config.repo),
+			source: if direct {
+				config.download_url.clone()
+			} else {
+				format!("{}/{}", config.owner, config.repo)
+			},
+			version_regex: config.version_regex.clone(),
 			install_dir: config.install_dir.display().to_string(),
 			asset_regex: config.asset_regex.clone(),
 			allow_prerelease: config.allow_prerelease,
@@ -102,7 +123,21 @@ impl EditForm {
 	}
 
 	pub fn build(&self) -> Result<AppConfig, String> {
-		let (owner, repo) = github::parse_repo(&self.source).map_err(|error| error.to_string())?;
+		let source = self.source.trim().to_string();
+		let (owner, repo, download_url, version_regex) = match self.kind {
+			SourceKind::Github => {
+				let (owner, repo) = (
+					github::parse_repo(&source).map_err(|error| error.to_string())?
+				);
+				(owner, repo, String::new(), String::new())
+			}
+			SourceKind::Direct => (
+				String::new(),
+				String::new(),
+				source.clone(),
+				self.version_regex.trim().to_string(),
+			),
+		};
 		let install_dir = self.install_dir.trim().trim_matches('"').trim().to_string();
 		if install_dir.is_empty() {
 			return Err("An installation folder is required.".to_string());
@@ -120,12 +155,21 @@ impl EditForm {
 		let config = AppConfig {
 			id: self.original_id.clone().unwrap_or_else(new_id),
 			name: if self.name.trim().is_empty() {
-				repo.clone()
+				if self.kind == SourceKind::Direct {
+					(
+						upgradium_core::config::url_host(&source)
+						. unwrap_or_else(|| source.clone())
+					)
+				} else {
+					repo.clone()
+				}
 			} else {
 				self.name.trim().to_string()
 			},
 			owner,
 			repo,
+			download_url,
+			version_regex,
 			install_dir: install_dir.into(),
 			asset_regex: self.asset_regex.trim().to_string(),
 			allow_prerelease: self.allow_prerelease,
@@ -156,22 +200,27 @@ impl EditForm {
 		self.preview = None;
 		self.error = None;
 
-		let (owner, repo) = match github::parse_repo(&self.source) {
-			Ok(value) => value,
-			Err(error) => {
-				self.previewing = false;
-				self.error = Some(error.to_string());
-				return;
+		let source = self.source.trim().to_string();
+		let version_regex = self.version_regex.trim().to_string();
+		let github_template = if self.kind == SourceKind::Github {
+			match github::parse_repo(&source) {
+				Ok((owner, repo)) => Some(AppConfig {
+					owner,
+					repo,
+					asset_regex: self.asset_regex.clone(),
+					allow_prerelease: self.allow_prerelease,
+					tag_include: self.tag_include.clone(),
+					tag_exclude: self.tag_exclude.clone(),
+					..AppConfig::default()
+				}),
+				Err(error) => {
+					self.previewing = false;
+					self.error = Some(error.to_string());
+					return;
+				}
 			}
-		};
-		let template = AppConfig {
-			owner,
-			repo,
-			asset_regex: self.asset_regex.clone(),
-			allow_prerelease: self.allow_prerelease,
-			tag_include: self.tag_include.clone(),
-			tag_exclude: self.tag_exclude.clone(),
-			..AppConfig::default()
+		} else {
+			None
 		};
 		let (sender, receiver) = mpsc::channel();
 		self.preview_rx = Some(receiver);
@@ -179,35 +228,63 @@ impl EditForm {
 		std::thread::spawn(move || {
 			let preview = (|| -> Result<Preview, String> {
 				let client = Client::new(token).map_err(|error| error.to_string())?;
-				let fetched = (
-					client
-					. fetch_releases(&template.owner, &template.repo, None)
+				if let Some(template) = github_template {
+					let fetched = (
+						client
+						. fetch_releases(&template.owner, &template.repo, None)
+						. map_err(|error| error.to_string())?
+					);
+					let release = (
+						select::pick_release(&fetched.releases, &template)
+						. map_err(|error| error.to_string())?
+						. ok_or_else(|| "No release matched the tag filters.".to_string())?
+					);
+					let (asset, matched) = (
+						select::pick_asset(release, template.asset_pattern(), Platform::current())
+						. map_err(|error| error.to_string())?
+					);
+					return Ok(Preview {
+						tag: release.tag_name.clone(),
+						name: release.display_name().to_string(),
+						asset: (
+							asset
+							. map(|asset| {
+								format!(
+									"{} ({})",
+									asset.name,
+									upgradium_core::util::format_bytes(asset.size)
+								)
+							})
+							. unwrap_or_else(|| "no asset matched".to_string())
+						),
+						matched: matched.iter().map(|asset| asset.name.clone()).collect(),
+						error: None,
+					});
+				}
+
+				let template = AppConfig {
+					download_url: source,
+					version_regex,
+					..AppConfig::default()
+				};
+				let checked = (
+					upgradium_core::direct::check(client.http(), &template, None)
 					. map_err(|error| error.to_string())?
 				);
-				let release = (
-					select::pick_release(&fetched.releases, &template)
-					. map_err(|error| error.to_string())?
-					. ok_or_else(|| "No release matched the tag filters.".to_string())?
-				);
-				let (asset, matched) = (
-					select::pick_asset(release, template.asset_pattern(), Platform::current())
-					. map_err(|error| error.to_string())?
+				let latest = (
+					checked
+					. latest
+					. ok_or_else(|| "the URL reported no download".to_string())?
 				);
 				Ok(Preview {
-					tag: release.tag_name.clone(),
-					name: release.display_name().to_string(),
-					asset: (
-						asset
-						. map(|asset| {
-							format!(
-								"{} ({})",
-								asset.name,
-								upgradium_core::util::format_bytes(asset.size)
-							)
-						})
-						. unwrap_or_else(|| "no asset matched".to_string())
+					tag: latest.tag.clone(),
+					name: "latest download".to_string(),
+					asset: format!(
+						"{} ({})",
+						latest.asset_name,
+						upgradium_core::util::format_bytes(latest.asset_size)
 					),
-					matched: matched.iter().map(|asset| asset.name.clone()).collect(),
+					matched: Vec::new(),
 					error: None,
 				})
 			})()
@@ -267,7 +344,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
 		. show(ui, |ui| {
 			ui.label(
 				RichText::new(if form.is_new() {
-					"Track an app published on GitHub"
+					"Track an app"
 				} else {
 					"Update this app's configuration"
 				})
@@ -275,7 +352,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
 			);
 			ui.label(
 				RichText::new(
-					"Only portable zip releases are installed in this version.",
+					"Portable zip, .exe and .AppImage downloads are supported.",
 				)
 				. size(12.0)
 				. color(palette.muted),
@@ -283,43 +360,99 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
 
 			ui.add_space(12.0);
 			section_frame(ui, "Source", palette, |ui| {
-				widgets::field_label(
-					ui,
-					"GitHub repository",
-					Some("URL or owner/repo"),
-					palette,
-				);
-				let source = widgets::text_field(
-					ui,
-					&mut form.source,
-					"https://github.com/owner/repo",
-				);
-				let _ = source;
+				ui.horizontal(|ui| {
+					ui.selectable_value(
+						&mut form.kind,
+						SourceKind::Github,
+						"GitHub releases",
+					);
+					ui.selectable_value(
+						&mut form.kind,
+						SourceKind::Direct,
+						"Direct download URL",
+					);
+				});
+				ui.add_space(6.0);
+
+				if form.kind == SourceKind::Direct {
+					widgets::field_label(
+						ui,
+						"Download URL",
+						Some("link to the latest file"),
+						palette,
+					);
+					let _ = widgets::text_field(
+						ui,
+						&mut form.source,
+						"https://code.visualstudio.com/sha/download?build=stable&os=win32-x64-archive",
+					);
+					ui.add_space(6.0);
+					widgets::field_label(
+						ui,
+						"Version pattern",
+						Some("regex; empty uses the built-in pattern"),
+						palette,
+					);
+					let _ = widgets::text_field(
+						ui,
+						&mut form.version_regex,
+						r"(\d+\.\d+(?:\.\d+)*)",
+					);
+					ui.label(
+						RichText::new(
+							"The first capture group is taken from the response file name, then the final URL.",
+						)
+						. size(10.5)
+						. color(palette.muted),
+					);
+				} else {
+					widgets::field_label(
+						ui,
+						"GitHub repository",
+						Some("URL or owner/repo"),
+						palette,
+					);
+					let _ = widgets::text_field(
+						ui,
+						&mut form.source,
+						"https://github.com/owner/repo",
+					);
+				}
 
 				ui.add_space(4.0);
 				widgets::field_label(ui, "Display name", Some("optional"), palette);
 				widgets::text_field(
 					ui,
 					&mut form.name,
-					"Defaults to the repository name",
+					if form.kind == SourceKind::Direct {
+						"Defaults to the URL host"
+					} else {
+						"Defaults to the repository name"
+					},
 				);
 
 				ui.add_space(8.0);
 				ui.horizontal(|ui| {
+					let detect = if form.kind == SourceKind::Direct {
+						"Check URL"
+					} else {
+						"Detect release"
+					};
 					if (
 						ui
-						. add(widgets::secondary_button("Detect release", palette))
+						. add(widgets::secondary_button(detect, palette))
 						. clicked()
 					) {
 						form.start_preview(token.clone());
 					}
 					if form.previewing {
 						ui.spinner();
-						ui.label(
-							RichText::new("Looking up releases…")
-							. size(11.5)
-							. color(palette.muted),
-						);
+						let text = if form.kind == SourceKind::Direct {
+							"Checking the URL…"
+						} else {
+							"Looking up releases…"
+						};
+						ui.label(RichText::new(text).size(11.5).color(palette.muted));
 					}
 				});
 
@@ -430,44 +563,46 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
 				);
 			});
 
-			ui.add_space(10.0);
-			section_frame(ui, "Release filter", palette, |ui| {
-				widgets::field_label(
-					ui,
-					"Asset pattern",
-					Some("regex on the asset file name; empty = any .zip, .exe or .AppImage"),
-					palette,
-				);
-				widgets::text_field(
-					ui,
-					&mut form.asset_regex,
-					r"(?i)x86_64.*\.(zip|exe|AppImage)$",
-				);
+			if form.kind == SourceKind::Github {
+				ui.add_space(10.0);
+				section_frame(ui, "Release filter", palette, |ui| {
+					widgets::field_label(
+						ui,
+						"Asset pattern",
+						Some("regex on the asset file name; empty = any .zip, .exe or .AppImage"),
+						palette,
+					);
+					widgets::text_field(
+						ui,
+						&mut form.asset_regex,
+						r"(?i)x86_64.*\.(zip|exe|AppImage)$",
+					);
 
-				ui.add_space(4.0);
-				ui.checkbox(
-					&mut form.allow_prerelease,
-					"Allow pre-releases and release candidates",
-				);
+					ui.add_space(4.0);
+					ui.checkbox(
+						&mut form.allow_prerelease,
+						"Allow pre-releases and release candidates",
+					);
 
-				ui.add_space(6.0);
-				widgets::field_label(
-					ui,
-					"Tag include",
-					Some("regex; empty disables"),
-					palette,
-				);
-				widgets::text_field(ui, &mut form.tag_include, "^v?\\d");
+					ui.add_space(6.0);
+					widgets::field_label(
+						ui,
+						"Tag include",
+						Some("regex; empty disables"),
+						palette,
+					);
+					widgets::text_field(ui, &mut form.tag_include, "^v?\\d");
 
-				ui.add_space(4.0);
-				widgets::field_label(
-					ui,
-					"Tag exclude",
-					Some("regex, e.g. nightly|beta"),
-					palette,
-				);
-				widgets::text_field(ui, &mut form.tag_exclude, "nightly|beta|rc");
-			});
+					ui.add_space(4.0);
+					widgets::field_label(
+						ui,
+						"Tag exclude",
+						Some("regex, e.g. nightly|beta"),
+						palette,
+					);
+					widgets::text_field(ui, &mut form.tag_exclude, "nightly|beta|rc");
+				});
+			}
 
 			ui.add_space(10.0);
 			section_frame(ui, "Install behaviour", palette, |ui| {

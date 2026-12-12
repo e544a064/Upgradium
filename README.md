@@ -1,9 +1,9 @@
 # Upgradium
 
 **Upgradium is a portable desktop app updater for Windows, Linux and macOS**, inspired by
-[Obtainium](https://github.com/ImranR98/Obtainium). It watches the GitHub releases of the apps you
-track, tells you when something new is available, and installs the portable release for you - only
-after you approve it.
+[Obtainium](https://github.com/ImranR98/Obtainium). It tracks the GitHub releases of the apps you
+use — or a vendor's “latest download” URL — tells you when something new is available, and installs
+the portable release for you - only after you approve it.
 
 ![Upgradium library](docs/screenshot-library.png)
 
@@ -30,6 +30,8 @@ after you approve it.
 ## Features
 
 - GitHub release tracking with ETag caching and optional personal access token support.
+- Direct “latest download” URLs (for example VS Code's `sha/download` link): the version is read from
+  the response file name or final URL, with an optional custom version pattern.
 - Stable-only by default; opt into pre-releases, release-tag regex filters and asset-name regexes.
 - Platform-aware asset selection when several files match, preferring the platform-appropriate
   artifact (zips on Windows/macOS, AppImages on Linux) and zips over single executables elsewhere.
