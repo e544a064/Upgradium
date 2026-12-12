@@ -3,6 +3,7 @@
 //! This crate deliberately knows nothing about the GUI, the tray or the
 //! command line. It owns configuration persistence, GitHub release discovery,
 //! asset selection, downloads, process detection and the zip installer.
+#![allow(unused_parens)]
 
 pub mod archive;
 pub mod autostart;
