@@ -237,53 +237,58 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
 			. then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
 		});
 
-		if cards.is_empty() {
-			ui.add_space(60.0);
-			ui.vertical_centered(|ui| {
-				ui.label(
-					RichText::new(if app.updates_only {
-						"All caught up"
-					} else {
-						"No matching apps"
-					})
-					. font(theme::semibold(20.0)),
-				);
-				ui.label(
-					RichText::new(if app.updates_only {
-						"No tracked app has a pending update."
-					} else {
-						"Try a different search term."
-					})
-					. color(palette.muted),
-				);
-			});
-			return;
-		}
-
-		let gap = 14.0;
-		let available = ui.available_width();
-		let columns = (((available + gap) / (320.0 + gap)).floor() as usize).clamp(1, 4);
-		let width = (available - gap * (columns.saturating_sub(1) as f32)) / columns as f32;
-
 		let mut actions: Vec<BookAction> = Vec::new();
-		for chunk in cards.chunks(columns) {
-			ui.horizontal_top(|ui| {
-				for card in chunk {
-					let texture = app.icons.get(&ctx, &card.owner);
-					ui.allocate_ui_with_layout(
-						Vec2::new(width, 0.0),
-						Layout::top_down(Align::Min),
-						|ui| {
-							ui.set_width(width);
-							if let Some(action) = card_ui(ui, card, texture.as_ref(), palette) {
-								actions.push(action);
-							}
-						},
+		egui::ScrollArea::vertical()
+		. auto_shrink([false, false])
+		. show(ui, |ui| {
+			if cards.is_empty() {
+				ui.add_space(60.0);
+				ui.vertical_centered(|ui| {
+					ui.label(
+						RichText::new(if app.updates_only {
+							"All caught up"
+						} else {
+							"No matching apps"
+						})
+						. font(theme::semibold(20.0)),
 					);
-				}
-			});
-			ui.add_space(gap);
-		}
+					ui.label(
+						RichText::new(if app.updates_only {
+							"No tracked app has a pending update."
+						} else {
+							"Try a different search term."
+						})
+						. color(palette.muted),
+					);
+				});
+				return;
+			}
+
+			let gap = 14.0;
+			let available = ui.available_width();
+			let columns = (((available + gap) / (320.0 + gap)).floor() as usize).clamp(1, 4);
+			let width = (available - gap * (columns.saturating_sub(1) as f32)) / columns as f32;
+
+			for chunk in cards.chunks(columns) {
+				ui.horizontal_top(|ui| {
+					for card in chunk {
+						let texture = app.icons.get(&ctx, &card.owner);
+						ui.allocate_ui_with_layout(
+							Vec2::new(width, 0.0),
+							Layout::top_down(Align::Min),
+							|ui| {
+								ui.set_width(width);
+								if let Some(action) = card_ui(ui, card, texture.as_ref(), palette) {
+									actions.push(action);
+								}
+							},
+						);
+					}
+				});
+				ui.add_space(gap);
+			}
+			ui.add_space(4.0);
+		});
 
 		for action in actions {
 			match action {
