@@ -3,7 +3,51 @@ use std::path::PathBuf;
 use eframe::egui::{self, Color32, CornerRadius, Margin, Response, RichText, Stroke, Vec2};
 use upgradium_core::github;
 
-use crate::ui::theme::{Palette, medium, semibold};
+use crate::ui::theme::{Palette, icon, medium, semibold};
+
+pub const GITHUB_ICON: &str = "\u{f3ed}";
+pub const GLOBE_ICON: &str = "\u{f3ee}";
+pub const EXTERNAL_ICON: &str = "\u{f1c5}";
+
+pub fn source_icon(ui: &mut egui::Ui, glyph: &str, palette: Palette) -> Response {
+	let (rect, response) = ui.allocate_exact_size(Vec2::splat(16.0), egui::Sense::hover());
+	ui.painter().text(
+		rect.center(),
+		egui::Align2::CENTER_CENTER,
+		glyph,
+		icon(15.0),
+		palette.muted,
+	);
+	response
+}
+
+pub fn icon_button(
+	ui: &mut egui::Ui,
+	glyph: &str,
+	palette: Palette,
+	tooltip: &str,
+) -> Response {
+	let size = Vec2::splat(20.0);
+	let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+	if response.hovered() {
+		ui.painter()
+		. rect_filled(rect, CornerRadius::same(6), palette.surface_2);
+		ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+	}
+	let tint = if response.hovered() {
+		palette.text
+	} else {
+		palette.muted
+	};
+	ui.painter().text(
+		rect.center(),
+		egui::Align2::CENTER_CENTER,
+		glyph,
+		icon(15.0),
+		tint,
+	);
+	response.on_hover_text(tooltip)
+}
 
 pub fn card(ui: &mut egui::Ui, palette: Palette, add: impl FnOnce(&mut egui::Ui)) -> Response {
 	egui::Frame::new()

@@ -17,10 +17,18 @@ enum BookAction {
 	Remove(String),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SourceKind {
+	Github,
+	Direct,
+}
+
 struct CardData {
 	id: String,
 	name: String,
 	source: String,
+	source_kind: SourceKind,
+	source_url: Option<String>,
 	owner: String,
 	is_self: bool,
 	installed: String,
@@ -187,6 +195,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
 				id: row.config.id.clone(),
 				name: row.config.display_name(),
 				source: row.config.source_label(),
+				source_kind: if row.config.is_direct() {
+					SourceKind::Direct
+				} else {
+					SourceKind::Github
+				},
+				source_url: row.config.web_url(),
 				owner: row.config.owner.clone(),
 				is_self: upgradium_core::self_update::is_self_app(&row.config),
 				installed: row.config.installed_version.clone(),
@@ -410,22 +424,56 @@ fn card_ui(
 			widgets::avatar(ui, texture, avatar, palette);
 			ui.add_space(2.0);
 			ui.vertical(|ui| {
-				let title = ui.add(
-					egui::Label::new(
-						RichText::new(&card.name)
-						. font(theme::semibold(15.0))
-						. color(palette.text),
-					)
-					. sense(Sense::click())
-					. truncate(),
-				);
-				if title.clicked() {
-					action = Some(BookAction::Edit(card.id.clone()));
-				}
-				if title.hovered() {
-					ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-				}
 				ui.horizontal(|ui| {
+					ui.spacing_mut().item_spacing.x = 4.0;
+					let reserve = if card.source_url.is_some() { 26.0 } else { 0.0 };
+					let available = (ui.available_width() - reserve).max(40.0);
+					let text_width = (
+						ui.painter()
+						. layout_no_wrap(
+							card.name.clone(),
+							theme::semibold(15.0),
+							palette.text,
+						)
+						. size()
+						. x
+					);
+					let title_width = text_width.min(available).max(40.0);
+					let title = ui.add_sized(
+						egui::vec2(title_width, ui.spacing().interact_size.y),
+						egui::Label::new(
+							RichText::new(&card.name)
+							. font(theme::semibold(15.0))
+							. color(palette.text),
+						)
+						. sense(Sense::click())
+						. truncate(),
+					);
+					if title.clicked() {
+						action = Some(BookAction::Edit(card.id.clone()));
+					}
+					if title.hovered() {
+						ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+					}
+					if let Some(url) = &card.source_url {
+						let button = widgets::icon_button(
+							ui,
+							widgets::EXTERNAL_ICON,
+							palette,
+							"Open on GitHub",
+						);
+						if button.clicked() {
+							ui.ctx().open_url(egui::OpenUrl::new_tab(url.clone()));
+						}
+					}
+				});
+				ui.horizontal(|ui| {
+					ui.spacing_mut().item_spacing.x = 4.0;
+					let (glyph, tooltip) = match card.source_kind {
+						SourceKind::Github => (widgets::GITHUB_ICON, "GitHub release"),
+						SourceKind::Direct => (widgets::GLOBE_ICON, "Direct download"),
+					};
+					widgets::source_icon(ui, glyph, palette).on_hover_text(tooltip);
 					ui.label(RichText::new(&card.source).size(11.5).color(palette.muted));
 					if card.is_self {
 						ui.label(

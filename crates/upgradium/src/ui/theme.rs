@@ -83,6 +83,13 @@ pub fn install_fonts(ctx: &egui::Context) {
 			"/../../assets/fonts/Inter-SemiBold.ttf"
 		)))),
 	);
+	fonts.font_data.insert(
+		"upgradium-icons".to_string(),
+		Arc::new(FontData::from_static(include_bytes!(concat!(
+			env!("CARGO_MANIFEST_DIR"),
+			"/../../assets/fonts/upgradium-icons.ttf"
+		)))),
+	);
 
 	if let Some(family) = fonts.families.get_mut(&FontFamily::Proportional) {
 		family.insert(0, "inter".to_string());
@@ -95,6 +102,10 @@ pub fn install_fonts(ctx: &egui::Context) {
 		FontFamily::Name("Upgradium Medium".into()),
 		vec!["inter-medium".to_string(), "inter".to_string()],
 	);
+	fonts.families.insert(
+		FontFamily::Name("Upgradium Icons".into()),
+		vec!["upgradium-icons".to_string()],
+	);
 
 	ctx.set_fonts(fonts);
 }
@@ -105,6 +116,10 @@ pub fn semibold(size: f32) -> FontId {
 
 pub fn medium(size: f32) -> FontId {
 	FontId::new(size, FontFamily::Name("Upgradium Medium".into()))
+}
+
+pub fn icon(size: f32) -> FontId {
+	FontId::new(size, FontFamily::Name("Upgradium Icons".into()))
 }
 
 pub fn apply(ctx: &egui::Context, theme: Theme) {

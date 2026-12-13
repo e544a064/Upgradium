@@ -181,6 +181,14 @@ impl AppConfig {
 		format!("{}/{}", self.owner, self.repo)
 	}
 
+	/// Public web page for the source, when there is one.
+	pub fn web_url(&self) -> Option<String> {
+		if self.is_direct() {
+			return None;
+		}
+		Some(format!("https://github.com/{}/{}", self.owner, self.repo))
+	}
+
 	pub fn display_name(&self) -> String {
 		if !self.name.trim().is_empty() {
 			return self.name.clone();
