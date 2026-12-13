@@ -17,6 +17,7 @@ pub struct Asset {
 	pub id: u64,
 	pub name: String,
 	pub size: u64,
+	#[serde(default, deserialize_with = "null_as_default")]
 	pub content_type: String,
 	pub browser_download_url: String,
 	#[serde(default)]
@@ -28,18 +29,29 @@ pub struct Release {
 	#[serde(default)]
 	pub id: u64,
 	pub tag_name: String,
-	#[serde(default)]
+	#[serde(default, deserialize_with = "null_as_default")]
 	pub name: String,
-	#[serde(default)]
+	#[serde(default, deserialize_with = "null_as_default")]
 	pub body: String,
 	pub draft: bool,
 	pub prerelease: bool,
 	#[serde(default)]
 	pub published_at: Option<String>,
-	#[serde(default)]
+	#[serde(default, deserialize_with = "null_as_default")]
 	pub html_url: String,
-	#[serde(default)]
+	#[serde(default, deserialize_with = "null_as_default")]
 	pub assets: Vec<Asset>,
+}
+
+/// GitHub occasionally returns `null` for fields that are normally strings or
+/// arrays. `#[serde(default)]` only covers missing fields, so map `null` to the
+/// type's default instead.
+fn null_as_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+	D: serde::Deserializer<'de>,
+	T: Deserialize<'de> + Default,
+{
+	Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
 }
 
 impl Release {
@@ -365,5 +377,44 @@ mod tests {
 	fn rejects_other_hosts() {
 		assert!(parse_repo("https://gitlab.com/owner/repo").is_err());
 		assert!(parse_repo("").is_err());
+	}
+
+	#[test]
+	fn tolerates_null_release_fields() {
+		let json = r#"[
+			{
+				"tag_name": "v0.4.1-dev.53",
+				"name": null,
+				"body": null,
+				"draft": false,
+				"prerelease": false,
+				"html_url": null,
+				"assets": null
+			},
+			{
+				"tag_name": "v0.4.0-dev.52",
+				"name": "Rustman",
+				"body": "notes",
+				"draft": false,
+				"prerelease": false,
+				"html_url": "https://github.com/rust-man-org/rustman/releases/tag/v0.4.0-dev.52",
+				"assets": [
+					{
+						"id": 1,
+						"name": "rustman-windows-x86_64.zip",
+						"size": 10,
+						"content_type": null,
+						"browser_download_url": "https://example.invalid/rustman-windows-x86_64.zip"
+					}
+				]
+			}
+		]"#;
+		let releases: Vec<Release> = serde_json::from_str(json).unwrap();
+		assert_eq!(releases.len(), 2);
+		assert_eq!(releases[0].display_name(), "v0.4.1-dev.53");
+		assert_eq!(releases[0].body, "");
+		assert_eq!(releases[0].html_url, "");
+		assert!(releases[0].assets.is_empty());
+		assert_eq!(releases[1].assets[0].content_type, "");
 	}
 }
