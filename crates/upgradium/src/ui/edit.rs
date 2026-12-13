@@ -29,6 +29,7 @@ pub struct EditForm {
 	pub name: String,
 	pub source: String,
 	pub version_regex: String,
+	pub version_url: String,
 	pub install_dir: String,
 	pub asset_regex: String,
 	pub allow_prerelease: bool,
@@ -58,6 +59,7 @@ impl EditForm {
 			name: String::new(),
 			source: String::new(),
 			version_regex: String::new(),
+			version_url: String::new(),
 			install_dir: String::new(),
 			asset_regex: String::new(),
 			allow_prerelease: false,
@@ -96,6 +98,7 @@ impl EditForm {
 				format!("{}/{}", config.owner, config.repo)
 			},
 			version_regex: config.version_regex.clone(),
+			version_url: config.version_url.clone(),
 			install_dir: config.install_dir.display().to_string(),
 			asset_regex: config.asset_regex.clone(),
 			allow_prerelease: config.allow_prerelease,
@@ -124,17 +127,24 @@ impl EditForm {
 
 	pub fn build(&self) -> Result<AppConfig, String> {
 		let source = self.source.trim().to_string();
-		let (owner, repo, download_url, version_regex) = match self.kind {
+		let (owner, repo, download_url, version_url, version_regex) = match self.kind {
 			SourceKind::Github => {
 				let (owner, repo) = (
 					github::parse_repo(&source).map_err(|error| error.to_string())?
 				);
-				(owner, repo, String::new(), String::new())
+				(
+					owner,
+					repo,
+					String::new(),
+					String::new(),
+					String::new(),
+				)
 			}
 			SourceKind::Direct => (
 				String::new(),
 				String::new(),
 				source.clone(),
+				self.version_url.trim().to_string(),
 				self.version_regex.trim().to_string(),
 			),
 		};
@@ -169,6 +179,7 @@ impl EditForm {
 			owner,
 			repo,
 			download_url,
+			version_url,
 			version_regex,
 			install_dir: install_dir.into(),
 			asset_regex: self.asset_regex.trim().to_string(),
@@ -202,6 +213,7 @@ impl EditForm {
 
 		let source = self.source.trim().to_string();
 		let version_regex = self.version_regex.trim().to_string();
+		let version_url = self.version_url.trim().to_string();
 		let github_template = if self.kind == SourceKind::Github {
 			match github::parse_repo(&source) {
 				Ok((owner, repo)) => Some(AppConfig {
@@ -265,6 +277,7 @@ impl EditForm {
 				let template = AppConfig {
 					download_url: source,
 					version_regex,
+					version_url,
 					..AppConfig::default()
 				};
 				let checked = (
@@ -389,19 +402,39 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
 					ui.add_space(6.0);
 					widgets::field_label(
 						ui,
-						"Version pattern",
-						Some("regex; empty uses the built-in pattern"),
+						"Version URL",
+						Some("optional; latest version as text or JSON"),
 						palette,
 					);
 					let _ = widgets::text_field(
 						ui,
-						&mut form.version_regex,
-						r"(\d+\.\d+(?:\.\d+)*)",
+						&mut form.version_url,
+						"https://product-details.mozilla.org/1.0/firefox_versions.json",
 					);
+					ui.add_space(6.0);
+					let has_version_url = !form.version_url.trim().is_empty();
+					widgets::field_label(
+						ui,
+						"Version pattern",
+						Some(if has_version_url {
+							"regex on the version URL response"
+						} else {
+							"regex on the file name or final URL"
+						}),
+						palette,
+					);
+					let pattern_hint = if has_version_url {
+						r#""LATEST_FIREFOX_VERSION"\s*:\s*"([^"]+)""#
+					} else {
+						r"(\d+\.\d+(?:\.\d+)*)"
+					};
+					let _ = widgets::text_field(ui, &mut form.version_regex, pattern_hint);
 					ui.label(
-						RichText::new(
-							"The first capture group is taken from the response file name, then the final URL.",
-						)
+						RichText::new(if has_version_url {
+							"The first capture group is read from the version URL response; an empty pattern uses the trimmed body."
+						} else {
+							"The first capture group is read from the response file name, then the final URL."
+						})
 						. size(10.5)
 						. color(palette.muted),
 					);

@@ -31,7 +31,8 @@ the portable release for you - only after you approve it.
 
 - GitHub release tracking with ETag caching and optional personal access token support.
 - Direct “latest download” URLs (for example VS Code's `sha/download` link): the version is read from
-  the response file name or final URL, with an optional custom version pattern.
+  the response file name or final URL, or from an optional separate version URL (plain text or JSON),
+  with a custom pattern.
 - Stable-only by default; opt into pre-releases, release-tag regex filters and asset-name regexes.
 - Platform-aware asset selection when several files match, preferring the platform-appropriate
   artifact (zips on Windows/macOS, AppImages on Linux) and zips over single executables elsewhere.

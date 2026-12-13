@@ -1,3 +1,5 @@
+use std::io::Read;
+
 use regex::Regex;
 use reqwest::StatusCode;
 use reqwest::blocking::{Client, Response};
@@ -28,7 +30,15 @@ pub fn check(http: &Client, app: &AppConfig, etag: Option<&str>) -> Result<Check
 		));
 	}
 
-	let mut response = send(http, &url, etag, reqwest::Method::HEAD)?;
+	// A version URL is the authority, so always read the artifact headers:
+	// a cached 304 must not skip the version check.
+	let validator = if app.version_url.trim().is_empty() {
+		etag
+	} else {
+		None
+	};
+
+	let mut response = send(http, &url, validator, reqwest::Method::HEAD)?;
 	let mut status = response.status();
 	let mut final_url = response.url().clone();
 	let mut filename = if status.is_success() {
@@ -43,7 +53,7 @@ pub fn check(http: &Client, app: &AppConfig, etag: Option<&str>) -> Result<Check
 		|| (status.is_success() && filename.is_none())
 	);
 	if retry {
-		response = send(http, &url, etag, reqwest::Method::GET)?;
+		response = send(http, &url, validator, reqwest::Method::GET)?;
 		status = response.status();
 		final_url = response.url().clone();
 		filename = if status.is_success() {
@@ -56,7 +66,7 @@ pub fn check(http: &Client, app: &AppConfig, etag: Option<&str>) -> Result<Check
 	if status == StatusCode::NOT_MODIFIED {
 		return Ok(Checked {
 			latest: None,
-			etag: etag.map(str::to_string),
+			etag: validator.map(str::to_string),
 			not_modified: true,
 		});
 	}
@@ -79,7 +89,11 @@ pub fn check(http: &Client, app: &AppConfig, etag: Option<&str>) -> Result<Check
 		)));
 	}
 
-	let version = extract_version(app, &filename, &final_url)?;
+	let version = if app.version_url.trim().is_empty() {
+		extract_version(app, &filename, &final_url)?
+	} else {
+		fetch_version(http, app)?
+	};
 	let latest = LatestRelease {
 		tag: version,
 		name: filename.clone(),
@@ -202,6 +216,62 @@ fn extract_version(app: &AppConfig, filename: &str, final_url: &reqwest::Url) ->
 	)))
 }
 
+const MAX_VERSION_BODY: u64 = 1024 * 1024;
+
+fn fetch_version(http: &Client, app: &AppConfig) -> Result<String> {
+	let url = (
+		reqwest::Url::parse(app.version_url.trim())
+		. map_err(|error| Error::config(format!("invalid version URL: {error}")))?
+	);
+	if !matches!(url.scheme(), "http" | "https") {
+		return Err(Error::config(
+			"the version URL must start with http:// or https://",
+		));
+	}
+
+	let response = http.get(url).send()?;
+	let status = response.status();
+	if !status.is_success() {
+		return Err(Error::other(format!(
+			"version check failed (HTTP {status})"
+		)));
+	}
+
+	let mut body = String::new();
+	response.take(MAX_VERSION_BODY + 1).read_to_string(&mut body)?;
+	if body.len() as u64 > MAX_VERSION_BODY {
+		return Err(Error::other("the version URL response is too large"));
+	}
+	extract_version_from_body(app, &body)
+}
+
+fn extract_version_from_body(app: &AppConfig, body: &str) -> Result<String> {
+	let pattern = app.version_regex.trim();
+	if pattern.is_empty() {
+		let value = body.trim();
+		if value.is_empty() {
+			return Err(Error::other("the version URL returned an empty response"));
+		}
+		return Ok(value.to_string());
+	}
+
+	let regex = (
+		Regex::new(pattern)
+		. map_err(|error| Error::config(format!("version pattern is not a valid regex: {error}")))?
+	);
+	if let Some(captures) = regex.captures(body)
+		&& let Some(value) = captures.get(1).or_else(|| captures.get(0))
+	{
+		let value = value.as_str().trim();
+		if !value.is_empty() {
+			return Ok(value.to_string());
+		}
+	}
+	Err(Error::other(
+		"could not find a version in the version URL response",
+	))
+}
+
 fn percent_decode(value: &str) -> String {
 	let bytes = value.as_bytes();
 	let mut output = Vec::with_capacity(bytes.len());
@@ -278,6 +348,23 @@ mod tests {
 			extract_version(&app, "tool-build-42.zip", &url).unwrap(),
 			"42"
 		);
+	}
+
+	#[test]
+	fn extracts_version_from_body() {
+		let json = r#"{"LATEST_FIREFOX_VERSION":"162.0"}"#;
+		let app = AppConfig {
+			version_regex: r#""LATEST_FIREFOX_VERSION"\s*:\s*"([^"]+)""#.to_string(),
+			..AppConfig::default()
+		};
+		assert_eq!(extract_version_from_body(&app, json).unwrap(), "162.0");
+
+		let plain = AppConfig::default();
+		assert_eq!(
+			extract_version_from_body(&plain, " 1.2.3\n").unwrap(),
+			"1.2.3"
+		);
+		assert!(extract_version_from_body(&app, "{}").is_err());
 	}
 
 	#[test]

@@ -97,6 +97,9 @@ pub struct AppConfig {
 	/// Regex used to pull the version out of a direct download's file name or
 	/// final URL. Empty uses the built-in pattern.
 	pub version_regex: String,
+	/// Optional URL that returns the latest version (plain text or JSON) for a
+	/// direct download. Empty reads the version from the file name or URL.
+	pub version_url: String,
 	pub install_dir: PathBuf,
 	/// Regex applied to release asset file names. Empty means "any .zip, .exe or .AppImage".
 	pub asset_regex: String,
@@ -134,6 +137,7 @@ impl Default for AppConfig {
 			repo: String::new(),
 			download_url: String::new(),
 			version_regex: String::new(),
+			version_url: String::new(),
 			install_dir: PathBuf::new(),
 			asset_regex: String::new(),
 			allow_prerelease: false,
@@ -213,6 +217,22 @@ impl AppConfig {
 			}
 			if url.host_str().is_none() {
 				return Err(crate::Error::config("the download URL has no host"));
+			}
+			if !self.version_url.trim().is_empty() {
+				let url = (
+					reqwest::Url::parse(self.version_url.trim())
+					. map_err(|error| {
+						crate::Error::config(format!("invalid version URL: {error}"))
+					})?
+				);
+				if !matches!(url.scheme(), "http" | "https") {
+					return Err(crate::Error::config(
+						"the version URL must start with http:// or https://",
+					));
+				}
+				if url.host_str().is_none() {
+					return Err(crate::Error::config("the version URL has no host"));
+				}
 			}
 			if !self.version_regex.trim().is_empty() {
 				regex::Regex::new(self.version_regex.trim())
@@ -688,6 +708,7 @@ mod tests {
 		assert!(loaded.value.apps[0].install_basename.is_none());
 		assert!(loaded.value.apps[0].download_url.is_empty());
 		assert!(loaded.value.apps[0].version_regex.is_empty());
+		assert!(loaded.value.apps[0].version_url.is_empty());
 		let _ = fs::remove_dir_all(paths.data_dir);
 	}
 
@@ -709,6 +730,12 @@ mod tests {
 		app.download_url = "https://example.com/latest".to_string();
 		app.version_regex = "(".to_string();
 		assert!(app.validate().is_err());
+
+		app.version_regex = String::new();
+		app.version_url = "file:///tmp/version".to_string();
+		assert!(app.validate().is_err());
+		app.version_url = "https://example.com/version".to_string();
+		assert!(app.validate().is_ok());
 	}
 
 	#[test]
