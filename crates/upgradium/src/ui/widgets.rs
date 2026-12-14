@@ -1,7 +1,7 @@
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 use eframe::egui::{self, Color32, CornerRadius, Margin, Response, RichText, Stroke, Vec2};
-use upgradium_core::github;
 
 use crate::ui::theme::{Palette, icon, medium, semibold};
 
@@ -189,6 +189,7 @@ pub struct IconCache {
 	dir: PathBuf,
 	textures: std::cell::RefCell<std::collections::HashMap<String, egui::TextureHandle>>,
 	requested: std::cell::RefCell<std::collections::HashSet<String>>,
+	fetch_lock: Arc<Mutex<()>>,
 }
 
 impl IconCache {
@@ -197,14 +198,36 @@ impl IconCache {
 			dir,
 			textures: Default::default(),
 			requested: Default::default(),
+			fetch_lock: Arc::new(Mutex::new(())),
 		}
 	}
 
-	pub fn get(&self, ctx: &egui::Context, owner: &str) -> Option<egui::TextureHandle> {
-		let key = owner.to_ascii_lowercase();
-		if key.trim().is_empty() {
+	pub fn get(
+		&self,
+		ctx: &egui::Context,
+		owner: &str,
+		repo: &str,
+		token: Option<&str>,
+		allow_fetch: bool,
+	) -> Option<egui::TextureHandle> {
+		let owner = owner.trim();
+		let repo = repo.trim();
+		if owner.is_empty() || repo.is_empty() {
 			return None;
 		}
+		let safe: String = (
+			format!("{owner}__{repo}")
+			. chars()
+			. map(|c| {
+				if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+					c
+				} else {
+					'_'
+				}
+			})
+			. collect()
+		);
+		let key = safe.to_ascii_lowercase();
 		if let Some(texture) = self.textures.borrow().get(&key) {
 			return Some(texture.clone());
 		}
@@ -233,16 +256,25 @@ impl IconCache {
 			let _ = std::fs::remove_file(&path);
 		}
 
-		if self.requested.borrow_mut().insert(key.clone()) {
+		if allow_fetch && self.requested.borrow_mut().insert(key.clone()) {
 			let dir = self.dir.clone();
 			let owner = owner.to_string();
+			let repo = repo.to_string();
+			let token = token.map(str::to_string);
 			let ctx = ctx.clone();
 			let key = key.clone();
+			let lock = Arc::clone(&self.fetch_lock);
 			std::thread::spawn(move || {
+				let _guard = lock.lock().unwrap_or_else(|error| error.into_inner());
 				let destination = dir.join(format!("{key}.png"));
-				match github::fetch_avatar(&owner, &destination) {
+				match upgradium_core::icon::fetch_project_icon(
+					&owner,
+					&repo,
+					&destination,
+					token.as_deref(),
+				) {
 					Ok(()) => ctx.request_repaint(),
-					Err(error) => log::debug!("avatar unavailable for {owner}: {error}"),
+					Err(error) => log::debug!("icon unavailable for {owner}/{repo}: {error}"),
 				}
 			});
 		}

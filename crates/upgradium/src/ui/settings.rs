@@ -211,7 +211,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
 				});
 				ui.checkbox(&mut app.settings.fetch_icons, "Download repository icons")
 				. on_hover_text(
-					"Fetches the owner's GitHub avatar and caches it locally.",
+					"Fetches a project's logo from its README or repository, falling back to the owner's GitHub avatar, and caches it locally.",
 				);
 			});
 

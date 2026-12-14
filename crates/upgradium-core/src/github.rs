@@ -310,33 +310,6 @@ pub fn parse_repo(input: &str) -> Result<(String, String)> {
 	Ok((owner.to_string(), repo.to_string()))
 }
 
-/// Download a GitHub avatar for an owner into `dest` (PNG).
-pub fn fetch_avatar(owner: &str, dest: &std::path::Path) -> Result<()> {
-	let url = format!("https://github.com/{owner}.png?size=96");
-	let client = (
-		HttpClient::builder()
-		. user_agent(format!("Upgradium/{}", env!("CARGO_PKG_VERSION")))
-		. timeout(Duration::from_secs(20))
-		. build()?
-	);
-	let response = client.get(&url).send()?;
-	if !response.status().is_success() {
-		return Err(Error::Github(format!(
-			"avatar request failed (HTTP {})",
-			response.status()
-		)));
-	}
-	let bytes = response.bytes()?;
-	if bytes.len() > 2 * 1024 * 1024 {
-		return Err(Error::Other("avatar is unexpectedly large".to_string()));
-	}
-	if let Some(parent) = dest.parent() {
-		std::fs::create_dir_all(parent)?;
-	}
-	crate::util::atomic_write(dest, &bytes)?;
-	Ok(())
-}
-
 pub fn latest_from_release(release: &Release, asset: &Asset) -> LatestRelease {
 	LatestRelease {
 		tag: release.tag_name.clone(),

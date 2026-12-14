@@ -3926,6 +3926,7 @@ name = "upgradium-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "image",
  "libc",
  "log",
  "regex",

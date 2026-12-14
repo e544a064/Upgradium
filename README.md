@@ -33,6 +33,8 @@ the portable release for you - only after you approve it.
 - Direct “latest download” URLs (for example VS Code's `sha/download` link): the version is read from
   the response file name or final URL, or from an optional separate version URL (plain text or JSON),
   with a custom pattern.
+- Project icons from the README or repository (icons/logos/Tauri icons), falling back to the owner's
+  GitHub avatar.
 - Stable-only by default; opt into pre-releases, release-tag regex filters and asset-name regexes.
 - Platform-aware asset selection when several files match, preferring the platform-appropriate
   artifact (zips on Windows/macOS, AppImages on Linux) and zips over single executables elsewhere.

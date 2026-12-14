@@ -30,6 +30,7 @@ struct CardData {
 	source_kind: SourceKind,
 	source_url: Option<String>,
 	owner: String,
+	repo: String,
 	is_self: bool,
 	installed: String,
 	latest_tag: String,
@@ -202,6 +203,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
 				},
 				source_url: row.config.web_url(),
 				owner: row.config.owner.clone(),
+				repo: row.config.repo.clone(),
 				is_self: upgradium_core::self_update::is_self_app(&row.config),
 				installed: row.config.installed_version.clone(),
 				latest_tag: (
@@ -237,6 +239,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
 			. then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
 		});
 
+		let token = app.settings.token().map(str::to_string);
+		let fetch_icons = app.settings.fetch_icons;
 		let mut actions: Vec<BookAction> = Vec::new();
 		egui::ScrollArea::vertical()
 		. auto_shrink([false, false])
@@ -272,7 +276,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
 			for chunk in cards.chunks(columns) {
 				ui.horizontal_top(|ui| {
 					for card in chunk {
-						let texture = app.icons.get(&ctx, &card.owner);
+						let texture = app.icons.get(
+							&ctx,
+							&card.owner,
+							&card.repo,
+							token.as_deref(),
+							fetch_icons,
+						);
 						ui.allocate_ui_with_layout(
 							Vec2::new(width, 0.0),
 							Layout::top_down(Align::Min),

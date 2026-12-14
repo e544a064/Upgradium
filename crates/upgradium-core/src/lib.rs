@@ -12,6 +12,7 @@ pub mod direct;
 pub mod download;
 pub mod error;
 pub mod github;
+pub mod icon;
 pub mod install;
 pub mod paths;
 pub mod platform;
