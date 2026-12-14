@@ -927,7 +927,14 @@ impl eframe::App for App {
 		self.poll_tray();
 		self.update_tray();
 
-		ctx.request_repaint_after(Duration::from_millis(300));
+		// Scroll animations need regular frames; the idle timer would make
+		// them advance in slow, chunky steps.
+		let interacting = ctx.input(|input| input.is_scrolling() || input.pointer.any_down());
+		if interacting {
+			ctx.request_repaint();
+		} else {
+			ctx.request_repaint_after(Duration::from_millis(300));
+		}
 	}
 
 	fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {

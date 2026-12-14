@@ -1,7 +1,13 @@
 use std::cmp::Ordering;
+use std::sync::LazyLock;
 
 use regex::Regex;
 use semver::Version;
+
+static VERSION_REGEX: LazyLock<Regex> = LazyLock::new(|| {
+	Regex::new(r"(?i)(\d+(?:\.\d+){0,3}(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?)")
+	. expect("static version regex")
+});
 
 /// Parse a release tag into a semver version, tolerating `v` prefixes,
 /// prefixes such as `release-1.2.3`, and shortened versions like `1.2`.
@@ -12,8 +18,7 @@ pub fn parse_version(tag: &str) -> Option<Version> {
 	}
 
 	let candidate = (
-		Regex::new(r"(?i)(\d+(?:\.\d+){0,3}(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?)")
-		. ok()?
+		VERSION_REGEX
 		. captures(tag)
 		. and_then(|captures| captures.get(1))
 		. map(|m| m.as_str())?
