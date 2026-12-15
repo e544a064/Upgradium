@@ -19,6 +19,7 @@ reqwest.workspace = true
 zip.workspace = true
 sysinfo.workspace = true
 image.workspace = true
+resvg.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56"

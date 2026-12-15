@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use eframe::egui::{self, Color32, CornerRadius, Margin, Response, RichText, Stroke, Vec2};
@@ -185,6 +185,37 @@ pub fn logo_texture(ctx: &egui::Context) -> egui::TextureHandle {
 	ctx.load_texture("upgradium-logo", color_image, Default::default())
 }
 
+const ICON_CACHE_VERSION: &str = "2";
+
+fn refresh_cache_version(dir: &Path) {
+	let marker = dir.join(".version");
+	if (
+		std::fs::read_to_string(&marker)
+		. ok()
+		. as_deref()
+		. map(str::trim)
+		== Some(ICON_CACHE_VERSION)
+	) {
+		return;
+	}
+	let _ = std::fs::create_dir_all(dir);
+	if let Ok(entries) = std::fs::read_dir(dir) {
+		for entry in entries.flatten() {
+			let path = entry.path();
+			let is_png = (
+				path
+				. extension()
+				. and_then(|extension| extension.to_str())
+				. is_some_and(|extension| extension.eq_ignore_ascii_case("png"))
+			);
+			if is_png {
+				let _ = std::fs::remove_file(path);
+			}
+		}
+	}
+	let _ = std::fs::write(marker, ICON_CACHE_VERSION);
+}
+
 pub struct IconCache {
 	dir: PathBuf,
 	textures: std::cell::RefCell<std::collections::HashMap<String, egui::TextureHandle>>,
@@ -194,6 +225,7 @@ pub struct IconCache {
 
 impl IconCache {
 	pub fn new(dir: PathBuf) -> Self {
+		refresh_cache_version(&dir);
 		Self {
 			dir,
 			textures: Default::default(),

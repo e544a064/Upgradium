@@ -110,8 +110,9 @@ pub fn fetch_project_icon(
 	);
 
 	let image = (
-		readme_icon(&http, owner, repo, token)
+		readme_icon(&http, owner, repo, token, true)
 		. or_else(|| tree_icon(&http, owner, repo, token))
+		. or_else(|| readme_icon(&http, owner, repo, token, false))
 		. or_else(|| owner_avatar(&http, owner))
 	);
 	let Some(image) = image else {
@@ -125,6 +126,7 @@ fn readme_icon(
 	owner: &str,
 	repo: &str,
 	token: Option<&str>,
+	strong_only: bool,
 ) -> Option<DynamicImage> {
 	let repo_root = (
 		reqwest::Url::parse(&format!(
@@ -149,6 +151,9 @@ fn readme_icon(
 		let text = String::from_utf8_lossy(&bytes);
 		let candidates = readme_candidates(&text, &readme_url, &repo_root);
 		for candidate in candidates.into_iter().take(MAX_CANDIDATES) {
+			if strong_only && !candidate.strong {
+				continue;
+			}
 			if let Some(image) = fetch_image(http, &candidate.url, candidate.strong, token) {
 				return Some(image);
 			}
@@ -283,6 +288,9 @@ fn fetch_image(
 }
 
 fn decode_icon(bytes: &[u8], strong: bool) -> Option<DynamicImage> {
+	if looks_like_svg(bytes) {
+		return decode_svg_icon(bytes, strong);
+	}
 	let format = image::guess_format(bytes).ok()?;
 	if !matches!(format, ImageFormat::Png | ImageFormat::Jpeg) {
 		return None;
@@ -306,6 +314,50 @@ fn decode_icon(bytes: &[u8], strong: bool) -> Option<DynamicImage> {
 		return None;
 	}
 	image::load_from_memory_with_format(bytes, format).ok()
+}
+
+fn looks_like_svg(bytes: &[u8]) -> bool {
+	let Ok(text) = std::str::from_utf8(bytes) else {
+		return false;
+	};
+	let trimmed = text.trim_start_matches('\u{feff}').trim_start();
+	let prefix: String = trimmed.chars().take(512).collect::<String>().to_ascii_lowercase();
+	prefix.starts_with("<svg")
+		|| (
+			(prefix.starts_with("<?xml") || prefix.starts_with("<!doctype"))
+			&& prefix.contains("<svg")
+		)
+}
+
+fn decode_svg_icon(bytes: &[u8], strong: bool) -> Option<DynamicImage> {
+	let tree = (
+		resvg::usvg::Tree::from_data_nested(
+			bytes,
+			&resvg::usvg::Options::default(),
+			&resvg::usvg::Resolvers::default(),
+		)
+		. ok()?
+	);
+	let size = tree.size();
+	let (width, height) = (size.width(), size.height());
+	if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
+		return None;
+	}
+	let ratio = width.max(height) / width.min(height);
+	if strong && ratio > 4.0 {
+		return None;
+	}
+	if !strong && ratio > 1.3 {
+		return None;
+	}
+	let scale = ICON_SIZE as f32 / width.max(height);
+	let target_width = ((width * scale).ceil().max(1.0) as u32).min(ICON_SIZE);
+	let target_height = ((height * scale).ceil().max(1.0) as u32).min(ICON_SIZE);
+	let mut pixmap = resvg::tiny_skia::Pixmap::new(target_width, target_height)?;
+	let transform = resvg::tiny_skia::Transform::from_scale(scale, scale);
+	resvg::render(&tree, transform, &mut pixmap.as_mut());
+	let image = RgbaImage::from_raw(target_width, target_height, pixmap.take_demultiplied())?;
+	Some(DynamicImage::ImageRgba8(image))
 }
 
 fn readme_candidates(
@@ -486,7 +538,7 @@ fn is_badge_or_unsupported(url: &reqwest::Url) -> bool {
 	if path.contains("screenshot") {
 		return true;
 	}
-	if [".svg", ".ico", ".gif", ".webp", ".bmp"]
+	if [".ico", ".gif", ".webp", ".bmp"]
 	. iter()
 	. any(|extension| path.ends_with(extension))
 	{
@@ -507,7 +559,7 @@ fn score_tree_path(path: &str) -> Option<i32> {
 		. map(|(_, extension)| extension)
 		. unwrap_or("")
 	);
-	if !matches!(extension, "png" | "jpg" | "jpeg") {
+	if !matches!(extension, "png" | "jpg" | "jpeg" | "svg") {
 		return None;
 	}
 	for segment in lower.split('/') {
@@ -592,6 +644,8 @@ fn score_tree_path(path: &str) -> Option<i32> {
 	}
 	if extension == "png" {
 		score += 2;
+	} else if extension == "svg" {
+		score += 1;
 	}
 	if file == "icon.png" {
 		score += 5;
@@ -652,7 +706,7 @@ mod tests {
 ![combo](https://raw.githubusercontent.com/bitwarden/brand/main/screenshots/apps-combo-logo.png)
 "#;
 		let candidates = readme_candidates(text, &readme, &root);
-		assert_eq!(candidates.len(), 3);
+		assert_eq!(candidates.len(), 4);
 		assert_eq!(
 			candidates[0].url,
 			"https://raw.githubusercontent.com/acme/app/HEAD/assets/logo.png"
@@ -660,14 +714,19 @@ mod tests {
 		assert!(candidates[0].strong);
 		assert_eq!(
 			candidates[1].url,
-			"https://raw.githubusercontent.com/acme/app/HEAD/static/icon.png"
+			"https://raw.githubusercontent.com/acme/app/HEAD/assets/logo.svg"
 		);
 		assert!(candidates[1].strong);
 		assert_eq!(
 			candidates[2].url,
+			"https://raw.githubusercontent.com/acme/app/HEAD/static/icon.png"
+		);
+		assert!(candidates[2].strong);
+		assert_eq!(
+			candidates[3].url,
 			"https://raw.githubusercontent.com/acme/app/HEAD/docs/diagram.png"
 		);
-		assert!(!candidates[2].strong);
+		assert!(!candidates[3].strong);
 	}
 
 	#[test]
@@ -690,8 +749,27 @@ mod tests {
 		assert!(score_tree_path("tests/icon.png").is_none());
 		assert!(score_tree_path("node_modules/pkg/logo.png").is_none());
 		assert!(score_tree_path("src-tauri/icons/Square44x44Logo.png").is_none());
-		assert!(score_tree_path("assets/logo.svg").is_none());
+		assert!(score_tree_path("assets/logo.svg").is_some());
+		assert!(
+			score_tree_path("assets/logo.png").unwrap()
+			> score_tree_path("assets/logo.svg").unwrap()
+		);
+		assert!(score_tree_path("tests/icon.svg").is_none());
 		assert!(score_tree_path("README.md").is_none());
+	}
+
+	#[test]
+	fn decodes_svg_icons() {
+		let square = r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100"><rect width="100" height="100" fill="#ff0000"/></svg>"##;
+		let decoded = decode_icon(square.as_bytes(), true).unwrap().to_rgba8();
+		assert_eq!(decoded.dimensions(), (128, 128));
+		assert_eq!(decoded.get_pixel(64, 64), &Rgba([255, 0, 0, 255]));
+
+		let wide = r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="50" viewBox="0 0 200 50"><rect width="200" height="50" fill="#00ff00"/></svg>"##;
+		assert!(decode_icon(wide.as_bytes(), false).is_none());
+		let wide_decoded = decode_icon(wide.as_bytes(), true).unwrap().to_rgba8();
+		assert_eq!(wide_decoded.dimensions(), (128, 32));
+		assert_eq!(wide_decoded.get_pixel(64, 16), &Rgba([0, 255, 0, 255]));
 	}
 
 	#[test]
