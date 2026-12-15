@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use eframe::egui::{self, Align, Layout, Margin, RichText, Stroke};
@@ -21,6 +22,12 @@ pub struct Preview {
 pub enum SourceKind {
 	Github,
 	Direct,
+}
+
+static NEXT_SCROLL_ID: AtomicU64 = AtomicU64::new(1);
+
+fn next_scroll_id() -> u64 {
+	NEXT_SCROLL_ID.fetch_add(1, Ordering::Relaxed)
 }
 
 pub struct EditForm {
@@ -49,11 +56,13 @@ pub struct EditForm {
 	preview: Option<Preview>,
 	preview_rx: Option<Receiver<Preview>>,
 	previewing: bool,
+	scroll_id: u64,
 }
 
 impl EditForm {
 	pub fn new() -> Self {
 		Self {
+			scroll_id: next_scroll_id(),
 			original_id: None,
 			kind: SourceKind::Github,
 			name: String::new(),
@@ -85,6 +94,7 @@ impl EditForm {
 	pub fn from_config(config: &AppConfig) -> Self {
 		let direct = config.is_direct();
 		Self {
+			scroll_id: next_scroll_id(),
 			original_id: Some(config.id.clone()),
 			kind: if direct {
 				SourceKind::Direct
@@ -352,6 +362,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
 	. anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
 	. show(ctx, |ui| {
 		egui::ScrollArea::vertical()
+		. id_salt(("edit-form-scroll", form.scroll_id))
 		. max_height(560.0)
 		. auto_shrink([false, true])
 		. show(ui, |ui| {
