@@ -14,7 +14,8 @@ use upgradium_core::self_update;
 use upgradium_core::util::{format_age, now_unix};
 
 use crate::single_instance::InstanceGuard;
-use crate::tray::{self, Tray, TrayAction};
+use crate::taskbar::TaskbarBadge;
+use crate::tray::{Tray, TrayAction};
 use crate::ui::edit::EditForm;
 use crate::ui::{self, theme, widgets::IconCache};
 use crate::worker::{self, Command, Event, WorkerHandle};
@@ -158,6 +159,8 @@ pub struct App {
 	start_hidden: bool,
 	hid_once: bool,
 	frames: u64,
+	taskbar_badge: TaskbarBadge,
+	taskbar_dirty: bool,
 	pending_show: bool,
 	pending_quit: bool,
 	data_issues: Vec<DataIssue>,
@@ -212,7 +215,7 @@ impl App {
 				"/../../assets/icons/tray.png"
 			))
 		};
-		let tray = tray::icon_from_png(icon_bytes).and_then(Tray::create);
+		let tray = Tray::create_from_png(icon_bytes);
 		if tray.is_none() {
 			log::warn!("no tray icon available; window will still open on launch");
 		}
@@ -245,6 +248,8 @@ impl App {
 			start_hidden,
 			hid_once: false,
 			frames: 0,
+			taskbar_badge: TaskbarBadge::new(),
+			taskbar_dirty: true,
 			pending_show: false,
 			pending_quit: false,
 			data_issues: init.data_issues,
@@ -263,6 +268,7 @@ impl App {
 
 	pub fn show_window(&mut self) {
 		self.pending_show = true;
+		self.taskbar_dirty = true;
 	}
 
 	pub fn update_count(&self) -> usize {
@@ -835,8 +841,7 @@ impl App {
 		}
 	}
 
-	fn update_tray(&mut self) {
-		let count = self.update_count();
+	fn update_tray(&mut self, count: usize) {
 		let paused = self.paused;
 		let pending = (
 			self
@@ -925,7 +930,12 @@ impl eframe::App for App {
 
 		self.poll_worker_events();
 		self.poll_tray();
-		self.update_tray();
+		let update_count = self.update_count();
+		self.update_tray(update_count);
+		let force_taskbar = (
+			std::mem::take(&mut self.taskbar_dirty) || self.frames <= 3
+		);
+		self.taskbar_badge.update(ctx, &*frame, update_count, force_taskbar);
 
 		// Scroll animations need regular frames; the idle timer would make
 		// them advance in slow, chunky steps.
@@ -946,6 +956,7 @@ impl eframe::App for App {
 		} else {
 			if self.pending_show {
 				self.pending_show = false;
+				self.taskbar_dirty = true;
 				set_window_cloaked(&*frame, false);
 				ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
 				ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));

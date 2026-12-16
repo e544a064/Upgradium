@@ -2,6 +2,8 @@ use tray_icon::TrayIcon;
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
+use crate::badge;
+
 pub enum TrayAction {
 	Open,
 	CheckNow,
@@ -18,13 +20,24 @@ pub struct Tray {
 	check: MenuItem,
 	pause: MenuItem,
 	quit: MenuItem,
+	icon_normal: Icon,
+	icon_badged: Icon,
+	badged: bool,
 	update_count: usize,
 	paused: bool,
 	restart_version: Option<String>,
 }
 
 impl Tray {
-	pub fn create(icon: Icon) -> Option<Self> {
+	pub fn create_from_png(icon_bytes: &[u8]) -> Option<Self> {
+		let base = image::load_from_memory(icon_bytes).ok()?.to_rgba8();
+		let template = cfg!(target_os = "macos");
+		let normal = icon_from_rgba(&base)?;
+		let badged = icon_from_rgba(&badge::with_dot(&base, template))?;
+		Self::create(normal, badged)
+	}
+
+	fn create(icon: Icon, icon_badged: Icon) -> Option<Self> {
 		let menu = Menu::new();
 		let open = MenuItem::new("Open Upgradium", true, None);
 		let updates = MenuItem::new("No updates available", false, None);
@@ -75,6 +88,9 @@ impl Tray {
 				check,
 				pause,
 				quit,
+				icon_normal: icon,
+				icon_badged,
+				badged: false,
 				update_count: usize::MAX,
 				paused: false,
 				restart_version: None,
@@ -133,6 +149,21 @@ impl Tray {
 			count => format!("Upgradium — {count} update(s) available"),
 		};
 		let _ = self.tray.set_tooltip(Some(tooltip));
+		if (count > 0) != self.badged {
+			self.badged = count > 0;
+			let icon = if self.badged {
+				self.icon_badged.clone()
+			} else {
+				self.icon_normal.clone()
+			};
+			#[cfg(target_os = "macos")]
+			let result = self.tray.set_icon_templated(Some(icon));
+			#[cfg(not(target_os = "macos"))]
+			let result = self.tray.set_icon(Some(icon));
+			if let Err(error) = result {
+				log::debug!("cannot update tray icon: {error}");
+			}
+		}
 	}
 
 	pub fn set_restart_pending(&mut self, version: Option<&str>) {
@@ -162,8 +193,7 @@ impl Tray {
 	}
 }
 
-pub fn icon_from_png(bytes: &[u8]) -> Option<Icon> {
-	let image = image::load_from_memory(bytes).ok()?.to_rgba8();
+fn icon_from_rgba(image: &image::RgbaImage) -> Option<Icon> {
 	let (width, height) = image.dimensions();
-	Icon::from_rgba(image.into_raw(), width, height).ok()
+	Icon::from_rgba(image.as_raw().clone(), width, height).ok()
 }

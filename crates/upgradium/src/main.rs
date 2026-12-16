@@ -2,10 +2,12 @@
 #![allow(unused_parens)]
 
 mod app;
+mod badge;
 mod headless;
 mod logging;
 mod notify;
 mod single_instance;
+mod taskbar;
 mod tray;
 mod ui;
 mod worker;
