@@ -76,7 +76,7 @@ impl Tray {
 
 		#[cfg(target_os = "macos")]
 		{
-			builder = builder.with_icon_templated(icon);
+			builder = builder.with_icon_templated(icon.clone());
 		}
 
 		match builder.build() {

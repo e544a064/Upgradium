@@ -2,8 +2,11 @@ use image::{Rgba, RgbaImage};
 
 const DOT_FILL: Rgba<u8> = Rgba([0xFF, 0x6B, 0x4A, 0xFF]);
 const DOT_RING: Rgba<u8> = Rgba([0xF5, 0xF7, 0xFA, 0xFF]);
+#[cfg(any(windows, test))]
 const BADGE_FILL: Rgba<u8> = Rgba([0xFF, 0x6B, 0x4A, 0xFF]);
+#[cfg(any(windows, test))]
 const BADGE_RING: Rgba<u8> = Rgba([0xF5, 0xF7, 0xFA, 0xFF]);
+#[cfg(any(windows, test))]
 const BADGE_TEXT: Rgba<u8> = Rgba([0xFF, 0xFF, 0xFF, 0xFF]);
 
 pub fn with_dot(base: &RgbaImage, template: bool) -> RgbaImage {
@@ -21,6 +24,7 @@ pub fn with_dot(base: &RgbaImage, template: bool) -> RgbaImage {
 	out
 }
 
+#[cfg(any(windows, test))]
 pub fn count_badge(count: usize) -> RgbaImage {
 	let size = 32;
 	let mut image = RgbaImage::from_pixel(size, size, Rgba([0, 0, 0, 0]));
@@ -35,6 +39,7 @@ pub fn count_badge(count: usize) -> RgbaImage {
 	image
 }
 
+#[cfg(any(windows, test))]
 fn draw_label(image: &mut RgbaImage, label: &str) {
 	let scale = 4;
 	let glyph_width = 3 * scale;
@@ -78,6 +83,7 @@ fn draw_label(image: &mut RgbaImage, label: &str) {
 	}
 }
 
+#[cfg(any(windows, test))]
 fn glyph(ch: char) -> Option<[&'static str; 5]> {
 	match ch {
 		'0' => Some(["111", "101", "101", "101", "111"]),
@@ -115,6 +121,7 @@ fn fill_circle(image: &mut RgbaImage, cx: f32, cy: f32, radius: f32, color: Rgba
 	}
 }
 
+#[cfg(any(windows, test))]
 fn fill_rounded_rect(
 	image: &mut RgbaImage,
 	left: f32,
